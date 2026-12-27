@@ -1,0 +1,26 @@
+:root{--bg:#0f1a14;--panel:#17261d;--panel2:#1f3327;--text:#eef5ef;--muted:#9db5a3;--gold:#ffd23f;--ok:#4cd98a;--warn:#ffb347;--bad:#ff6b6b;--line:#2a4234}
+:root[data-theme=light]{--bg:#f4f8f4;--panel:#fff;--panel2:#e8f1ea;--text:#13241a;--muted:#587060;--gold:#b88700;--line:#d3e2d7}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#app{max-width:640px;margin:0 auto;padding:12px 16px 90px}
+header{display:flex;align-items:center;gap:10px;padding:8px 0}.logo{font-weight:800;font-size:22px;display:flex;align-items:center;gap:8px}.logo svg{width:30px;height:30px}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--panel);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav.tabs a{flex:1;text-align:center;padding:10px 4px;color:var(--muted);text-decoration:none;font-size:12px}nav.tabs a b{display:block;font-size:20px;line-height:1.1}nav.tabs a.on{color:var(--gold)}
+h1{font-size:24px;margin:10px 0 4px}h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:22px 0 8px}h3{margin:0 0 4px;font-size:17px}
+.muted{color:var(--muted)}.small{font-size:13px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}.card.warn{border-color:var(--warn)}
+input,select,textarea{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font:inherit;margin:4px 0}
+label.f{display:block;font-size:13px;color:var(--muted);margin-top:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:11px 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+.btn.primary{background:var(--gold);border-color:var(--gold);color:#1a1500}.btn.big{width:100%;padding:14px;font-size:17px}.btn.small{padding:7px 11px;font-size:13px}.btn:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.chips{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{padding:8px 13px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font:inherit;font-size:14px;cursor:pointer}.chip.on{background:var(--gold);border-color:var(--gold);color:#1a1500;font-weight:700}
+.sug{background:var(--panel);border:1px solid var(--line);border-radius:12px;margin-top:2px;overflow:hidden}.sug button{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:inherit;cursor:pointer}.sug button:last-child{border:0}.sug small{color:var(--muted)}
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--panel2);color:var(--muted);margin-right:4px}
+.badge.verified{background:color-mix(in srgb,var(--ok) 25%,transparent);color:var(--ok)}.badge.community{background:color-mix(in srgb,var(--warn) 22%,transparent);color:var(--warn)}.badge.stale{background:color-mix(in srgb,var(--bad) 20%,transparent);color:var(--bad)}
+.opt .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.opt .big{font-size:26px;font-weight:800}.opt .fare{color:var(--gold);font-weight:700}
+.steps{list-style:none;padding:0;margin:12px 0 0}.steps li{position:relative;padding:0 0 14px 40px}.steps li:before{content:"";position:absolute;left:14px;top:26px;bottom:-2px;width:2px;background:var(--line)}.steps li:last-child:before{display:none}
+.steps .ic{position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50%;background:var(--panel2);display:flex;align-items:center;justify-content:center;font-size:16px}
+.map{height:340px;border-radius:16px;overflow:hidden;border:1px solid var(--line);margin:10px 0}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:20;max-width:90%}
+.empty{text-align:center;padding:24px 8px;color:var(--muted)}.boot{padding:40px;text-align:center;color:var(--muted)}
+.rec{border:2px solid var(--bad)}.pulse{animation:p 1.4s infinite}@keyframes p{50%{opacity:.5}}

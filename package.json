@@ -1,0 +1,9 @@
+{
+  "name": "oya",
+  "version": "0.1.0",
+  "description": "Oya: find your way around Lagos by danfo, BRT, keke, train and ferry, using routes and fares from commuters",
+  "main": "src/server.js",
+  "scripts": { "start": "node src/server.js", "dev": "node --watch src/server.js", "test": "node tests/routing.test.js && node tests/api.test.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "dotenv": "^16.4.5", "express": "^4.21.0", "pg": "^8.13.0" }
+}
