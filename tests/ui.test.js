@@ -9,9 +9,10 @@ const dev = "seed-device-0000000000abcdefghij";
 const call = async (path, body) => (await fetch(base + "/api" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Device": dev + (body.d || "") }, body: JSON.stringify(body) })).json();
 (async () => {
   const pool = new Pool({ connectionString: DB });
-  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "t", ADMIN_TOKEN: "x".repeat(20), PORT: String(PORT) }, stdio: "inherit" });
+  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "t", ADMIN_TOKEN: "x".repeat(20), PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
+  let serverLog = ""; srv.stdout.on("data", (d) => { serverLog += d; });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/api/health")).ok) break; } catch {} await new Promise((r) => setTimeout(r, 250)); }
-  await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets RESTART IDENTITY CASCADE");
   const A = (await call("/stops", { name: "Test Stop Alpha", lat: 6.50, lng: 3.35, landmark: "by the test pharmacy" })).stop;
   const B = (await call("/stops", { name: "Test Stop Bravo", lat: 6.55, lng: 3.36 })).stop;
   const C = (await call("/stops", { name: "Test Stop Charlie", lat: 6.45, lng: 3.45 })).stop;
@@ -77,6 +78,24 @@ const call = async (path, body) => (await fetch(base + "/api" + path, { method: 
   ok(/Test Stop/.test(await p.textContent("#favs")), "saved places are listed on the Me screen"); ok(/points/.test(await p.textContent("#me")), "points screen");
   await p.click("nav >> text=Map"); await p.waitForSelector("h1:has-text('Stops')"); ok(true, "map screen loads");
   ok(await p.evaluate(() => document.documentElement.scrollWidth <= 392), "no sideways scrolling");
+  // ---- accounts in the browser ----
+  await p.click("nav >> text=Me"); await p.waitForSelector("text=Keep your points safe"); ok(true, "signed-out Me shows the sign-up card");
+  await p.click("text=Create account"); await p.waitForSelector("#pw");
+  await p.fill("#em", "tester@example.com"); await p.fill("#pw", "abc"); await p.click("#asubmit");
+  await p.waitForSelector("#aerr:has-text('at least 8')"); ok(true, "short password explained");
+  await p.click("[data-eye=pw]"); ok((await p.getAttribute("#pw", "type")) === "text", "show password works");
+  await p.fill("#nm", "Tola Test"); await p.fill("#pw", "my long password 1"); await p.click("#asubmit");
+  await p.waitForSelector("h1:has-text('Hi, Tola')"); ok(true, "sign up logs you in");
+  await p.reload(); await p.waitForSelector("h1:has-text('Hi, Tola')"); ok(true, "stays logged in after reload");
+  await p.click("#logout"); await p.waitForSelector("text=Keep your points safe"); ok(true, "log out");
+  await p.goto(base + "/#/login"); await p.waitForSelector("#pw"); await p.fill("#em", "tester@example.com"); await p.fill("#pw", "wrong wrong wrong"); await p.click("#asubmit");
+  await p.waitForSelector("#aerr:has-text('Wrong email or password')"); ok(true, "wrong password message");
+  await p.click("text=Forgot password?"); await p.waitForSelector("#em"); await p.fill("#em", "tester@example.com"); await p.click("#asubmit");
+  await p.waitForSelector("#cd"); ok(true, "forgot password asks for the emailed code");
+  const code = (serverLog.match(/reset code is (\d{6})/g) || []).pop().match(/\d{6}/)[0];
+  await p.fill("#cd", code); await p.fill("#pw", "fresh new password 2"); await p.click("#asubmit");
+  await p.waitForSelector("h1:has-text('Hi, Tola')"); ok(true, "reset with the code logs you in");
+  await p.click("#logout"); await p.waitForSelector("text=Keep your points safe");
   require("fs").mkdirSync("/tmp/oya-shots", { recursive: true });
   await p.click("nav >> text=Go"); await p.waitForSelector("#f input");
   await p.fill("#f input", "alpha"); await p.waitForSelector("#f .sug .it[data-id]:has-text('Alpha')"); await p.click("#f .sug .it[data-id]:has-text('Alpha')");

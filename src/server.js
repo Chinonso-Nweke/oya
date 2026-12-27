@@ -23,7 +23,7 @@ app.use("/api", (req, res, next) => {
   if (origin && (allowed.includes(origin) || /^https:\/\/oya[a-z0-9-]*\.vercel\.app$/.test(origin) || origin === "https://localhost")) {
     res.set("Access-Control-Allow-Origin", origin);
     res.set("Vary", "Origin");
-    res.set("Access-Control-Allow-Headers", "X-Device, X-Admin, Content-Type");
+    res.set("Access-Control-Allow-Headers", "X-Device, X-Admin, Content-Type, Authorization");
     res.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(204);
   }

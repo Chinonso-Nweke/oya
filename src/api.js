@@ -4,6 +4,7 @@ const { pool } = require("./db");
 const { summarise } = require("./trust");
 const { journeys, haversine, PREFS } = require("./routing");
 const { rateLimit } = require("./rateLimit");
+const auth = require("./auth");
 
 const router = express.Router();
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -20,7 +21,7 @@ function deviceHash(req) {
   return crypto.createHash("sha256").update(process.env.DEVICE_SALT + raw).digest("hex");
 }
 function needDevice(req, res, next) {
-  const d = deviceHash(req);
+  const d = req.user ? auth.userKey(req.user.id) : deviceHash(req);
   if (!d) return res.status(400).json({ error: "Missing device id. Reload the app and try again." });
   req.device = d; next();
 }
@@ -39,6 +40,8 @@ async function legsWithTrust() {
   });
 }
 
+router.use(auth.attachUser);
+router.use("/auth", auth.router);
 router.get("/health", (req, res) => res.json({ ok: true }));
 
 // ---- stops ----

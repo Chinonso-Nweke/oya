@@ -42,6 +42,33 @@ async function init() {
     );
     CREATE INDEX IF NOT EXISTS oya_reports_leg ON oya_reports (leg_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS oya_reports_device ON oya_reports (device, created_at DESC);
+    CREATE TABLE IF NOT EXISTS oya_users (
+      id SERIAL PRIMARY KEY,
+      email TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      pass_hash TEXT NOT NULL,
+      verified BOOLEAN NOT NULL DEFAULT false,
+      failed INT NOT NULL DEFAULT 0,
+      locked_until TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS oya_users_email ON oya_users (lower(email));
+    CREATE TABLE IF NOT EXISTS oya_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INT NOT NULL REFERENCES oya_users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS oya_sessions_user ON oya_sessions (user_id);
+    CREATE TABLE IF NOT EXISTS oya_resets (
+      id SERIAL PRIMARY KEY,
+      user_id INT NOT NULL REFERENCES oya_users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      tries INT NOT NULL DEFAULT 0,
+      expires_at TIMESTAMPTZ NOT NULL,
+      used BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
   `);
 }
 module.exports = { pool, init };

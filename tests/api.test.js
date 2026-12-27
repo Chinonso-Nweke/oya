@@ -12,9 +12,10 @@ async function call(method, path, device, body, extra = {}) {
 }
 (async () => {
   const pool = new Pool({ connectionString: DB });
-  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "test-salt", ADMIN_TOKEN: "test-admin-token-1234567", PORT: String(PORT) }, stdio: "inherit" });
+  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "test-salt", ADMIN_TOKEN: "test-admin-token-1234567", PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
+  let serverLog = ""; srv.stdout.on("data", (d) => { serverLog += d; process.stdout.write(d); });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/health")).ok) break; } catch {} await new Promise((r) => setTimeout(r, 250)); }
-  try { await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops RESTART IDENTITY CASCADE"); } catch {}
+  try { await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets RESTART IDENTITY CASCADE"); } catch {}
   ok((await call("GET", "/health")).j.ok, "health");
   let r = await call("POST", "/stops", null, { name: "Yaba Bus Stop", lat: 6.5095, lng: 3.3711 });
   ok(r.s === 400, "adding a stop without a device id is refused");
@@ -88,6 +89,74 @@ async function call(method, path, device, body, extra = {}) {
     { board_name: "ikeja bus terminal", board_lat: 6.6018, board_lng: 3.3515, alight_name: "yaba bus stop", alight_lat: 6.5095, alight_lng: 3.3711, mode: "brt", vehicle: "Ikeja Yaba", fare: 400, minutes: 35 },
     { board_name: "x", board_lat: 1, board_lng: 1, alight_name: "y", alight_lat: 1, alight_lng: 1, mode: "danfo", fare: 100 }] }, { "X-Admin": "test-admin-token-1234567" });
   ok(r.s === 200 && r.j.legs === 1 && r.j.errors.length === 1 && r.j.stops === 1, "import adds good rows and reports bad ones: " + JSON.stringify(r.j));
+
+  // ---- accounts ----
+  const A = { email: "Ada@Example.com", password: "correct horse 9", name: "Ada" };
+  const bearer = (t) => ({ Authorization: "Bearer " + t });
+  r = await call("POST", "/auth/signup", dev(7), { ...A, password: "short" });
+  ok(r.s === 400, "weak password refused");
+  r = await call("POST", "/auth/signup", dev(7), { ...A, email: "not-an-email" });
+  ok(r.s === 400, "bad email refused");
+  // this phone adds a ride while signed out, then signs up: it should come along
+  const s1 = await mk("surulere stop", 6.5, 3.35, 7);
+  await call("POST", "/legs", dev(7), { from: s1.id, to: a.id, mode: "danfo", vehicle: "Test", fare: 200, minutes: 20 });
+  r = await call("POST", "/auth/signup", dev(7), A);
+  ok(r.s === 201 && r.j.token && r.j.user.email === "ada@example.com", "sign up works and email is normalised");
+  const tok = r.j.token;
+  r = await call("POST", "/auth/signup", dev(8), A);
+  ok(r.s === 409, "same email cannot sign up twice");
+  r = await call("GET", "/auth/me", null, null, bearer(tok));
+  ok(r.s === 200 && r.j.user.name === "Ada", "token identifies the user");
+  r = await call("GET", "/auth/me");
+  ok(r.s === 401, "no token means not logged in");
+  r = await call("GET", "/me", dev(99), null, bearer(tok));
+  ok(r.j.points >= 15, "signing up kept this phone's earlier contributions: " + r.j.points);
+  r = await call("GET", "/me", dev(99));
+  ok(r.j.points === 0, "other phones do not get them");
+  r = await call("POST", "/auth/login", dev(9), { email: A.email, password: "wrong password" });
+  ok(r.s === 401 && /Wrong email or password/.test(r.j.error), "wrong password refused");
+  r = await call("POST", "/auth/login", dev(9), { email: "nobody@example.com", password: "whatever123" });
+  ok(r.s === 401 && /Wrong email or password/.test(r.j.error), "unknown email gives the same message");
+  r = await call("POST", "/auth/login", dev(9), { email: "ADA@example.com", password: A.password });
+  ok(r.s === 200 && r.j.token && r.j.token !== tok, "log in works from another phone");
+  const tok2 = r.j.token;
+  r = await call("POST", "/auth/forgot", null, { email: "nobody@example.com" });
+  const same = r.j.message;
+  ok(r.s === 200 && !/code=/.test(serverLog.split("nobody@example.com").pop() || ""), "forgot for an unknown email says the same and sends nothing");
+  r = await call("POST", "/auth/forgot", null, { email: A.email });
+  ok(r.s === 200 && r.j.message === same, "forgot gives the same answer for real accounts");
+  await new Promise((x) => setTimeout(x, 300));
+  const code = (serverLog.match(/reset code is (\d{6})/g) || []).pop().match(/\d{6}/)[0];
+  r = await call("POST", "/auth/reset", null, { email: A.email, code: code === "000000" ? "111111" : "000000", password: "brand new pass 1" });
+  ok(r.s === 400, "wrong reset code refused");
+  r = await call("POST", "/auth/reset", null, { email: A.email, code, password: "brand new pass 1" });
+  ok(r.s === 200 && r.j.token, "right code resets the password and logs in");
+  const tok3 = r.j.token;
+  r = await call("GET", "/auth/me", null, null, bearer(tok));
+  ok(r.s === 401, "reset logs out every older session");
+  r = await call("POST", "/auth/reset", null, { email: A.email, code, password: "another one 22" });
+  ok(r.s === 400, "a code works only once");
+  r = await call("POST", "/auth/login", dev(9), { email: A.email, password: A.password });
+  ok(r.s === 401, "old password no longer works");
+  r = await call("POST", "/auth/change-password", null, { current: "nope nope nope", password: "third password 3" }, bearer(tok3));
+  ok(r.s === 400, "change password needs the current password");
+  r = await call("POST", "/auth/change-password", null, { current: "brand new pass 1", password: "third password 3" }, bearer(tok3));
+  ok(r.s === 200, "change password works");
+  r = await call("POST", "/auth/logout", null, null, bearer(tok3));
+  r = await call("GET", "/auth/me", null, null, bearer(tok3));
+  ok(r.s === 401, "log out ends the session");
+  r = await pool.query("SELECT pass_hash FROM oya_users");
+  ok(/^s1\$/.test(r.rows[0].pass_hash) && !r.rows[0].pass_hash.includes("third"), "password is stored hashed");
+  r = await call("POST", "/auth/login", dev(9), { email: A.email, password: "third password 3" });
+  const tok4 = r.j.token;
+  r = await call("POST", "/auth/delete-account", null, { password: "wrong" }, bearer(tok4));
+  ok(r.s === 400, "delete account needs the password");
+  r = await call("POST", "/auth/delete-account", null, { password: "third password 3" }, bearer(tok4));
+  ok(r.s === 200, "account deleted");
+  r = await call("POST", "/auth/login", dev(9), { email: A.email, password: "third password 3" });
+  ok(r.s === 401, "deleted account cannot log in");
+  r = await call("GET", "/stops?q=surulere");
+  ok(r.j.stops.length === 1, "rides added by a deleted account stay for others");
 
   srv.kill(); await pool.end();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED"); process.exit(fails ? 1 : 0);

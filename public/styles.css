@@ -41,3 +41,4 @@ label.f{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-t
 .sk{height:120px;border-radius:18px;margin:12px 0;background:linear-gradient(90deg,var(--panel2),var(--panel),var(--panel2));background-size:200% 100%;animation:sk 1.2s infinite}@keyframes sk{to{background-position:-200% 0}}
 .rec{border:2px solid var(--bad)}.pulse{animation:p 1.4s infinite;color:var(--bad);font-weight:700}@keyframes p{50%{opacity:.5}}
 .eta{font-size:13px;color:var(--muted)}
+a{color:var(--primary);font-weight:600}.btn,nav.tabs a{color:inherit}.btn.primary{color:var(--primary-text)}nav.tabs a.on{color:var(--primary)}

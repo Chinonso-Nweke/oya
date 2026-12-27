@@ -18,3 +18,9 @@ No route or fare is invented. Everything comes from commuters, a field team, or 
 
 ## Tests
 `node tests/routing.test.js`; `node tests/api.test.js` and `NODE_PATH=$(npm root -g) node tests/ui.test.js` need a throwaway Postgres (set `TEST_DATABASE_URL`).
+
+## Accounts and "Forgot password"
+
+Email and password accounts are built in (scrypt hashing, 60-day sessions, lockout after repeated wrong passwords, rate limits). Forgot password emails a 6-digit code that works for 15 minutes and once.
+
+To send real emails set these on the server (Render > Environment), never in the repo: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`. Brevo's free plan works well: verify one sender email, then use its SMTP details. Without them, local development prints the code in the server log, and production answers "not switched on yet".

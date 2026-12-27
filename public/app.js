@@ -9,9 +9,13 @@
   let device = ls.get("oya_device", null);
   if (!device) { device = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join(""); ls.set("oya_device", device); }
 
+  const session = { get token() { return ls.get("oya_token", null); }, set(t, u) { ls.set("oya_token", t); ls.set("oya_user", u); }, clear() { ls.set("oya_token", null); ls.set("oya_user", null); }, get user() { return ls.get("oya_user", null); } };
   async function api(path, opts = {}) {
-    const r = await fetch(API + "/api" + path, { method: opts.method || "GET", headers: { "Content-Type": "application/json", "X-Device": device }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+    const headers = { "Content-Type": "application/json", "X-Device": device };
+    if (session.token) headers.Authorization = "Bearer " + session.token;
+    const r = await fetch(API + "/api" + path, { method: opts.method || "GET", headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
     let j = null; try { j = await r.json(); } catch {}
+    if (r.status === 401 && session.token && !path.startsWith("/auth/login")) { session.clear(); if (!path.startsWith("/auth/logout")) toast("You were logged out. Please log in again."); }
     if (!r.ok) throw new Error((j && j.error) || "Something went wrong. Please try again.");
     return j;
   }
@@ -244,19 +248,76 @@
   }
 
   // ---- ME ----
+
+  // ---- ACCOUNT: sign up, log in, forgot password ----
+  const authForm = (title, sub, fields, button, extra = "") => `<h1>${title}</h1><p class="muted" style="margin:0 0 6px">${sub}</p><form class="card" id="af" novalidate>${fields}<div class="err small" id="aerr" role="alert" style="color:var(--bad);min-height:20px;margin-top:8px"></div><button class="btn primary big" id="asubmit">${button}</button>${extra}</form>`;
+  const field = (id, label, type = "text", attrs = "") => `<label class="f" for="${id}">${label}</label><input id="${id}" type="${type}" ${attrs}>`;
+  const pwField = (id, label, auto) => `<label class="f" for="${id}">${label}</label><div style="position:relative"><input id="${id}" type="password" autocomplete="${auto}" minlength="8" style="padding-right:64px"><button type="button" class="btn small" data-eye="${id}" style="position:absolute;right:6px;top:8px;padding:6px 10px">Show</button></div>`;
+  function wireAuth(handler) {
+    document.querySelectorAll("[data-eye]").forEach((b) => (b.onclick = () => { const i = $("#" + b.dataset.eye); const show = i.type === "password"; i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show"; }));
+    $("#af").onsubmit = async (e) => {
+      e.preventDefault(); const btn = $("#asubmit"), err = $("#aerr"); err.textContent = ""; btn.disabled = true; const label = btn.textContent; btn.textContent = "Please wait…";
+      try { await handler(); } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; btn.textContent = label; }
+    };
+  }
+  const afterLogin = (r, msg) => { session.set(r.token, r.user); toast(msg); const next = sessionStorage.getItem("oya_next"); sessionStorage.removeItem("oya_next"); location.hash = next || "#/me"; };
+  const need = (v, msg) => { if (!v) throw new Error(msg); };
+  const emailRx = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+  function viewLogin() {
+    shell("me", authForm("Welcome back", "Log in to keep your points and saved places on any phone.", field("em", "Email", "email", 'autocomplete="email" inputmode="email" autocapitalize="off"') + pwField("pw", "Password", "current-password"), "Log in", `<p style="text-align:center;margin:14px 0 0"><a href="#/forgot">Forgot password?</a></p><p style="text-align:center;margin:8px 0 0" class="muted">New here? <a href="#/signup">Create an account</a></p>`));
+    wireAuth(async () => {
+      const email = $("#em").value.trim(); need(emailRx.test(email), "Enter a valid email address."); need($("#pw").value, "Enter your password.");
+      afterLogin(await api("/auth/login", { method: "POST", body: { email, password: $("#pw").value } }), "Logged in");
+    });
+  }
+  function viewSignup() {
+    shell("me", authForm("Create your account", "It is free. Your rides and points stay with you, even on a new phone.", field("nm", "Your name (optional)", "text", 'autocomplete="name" maxlength="40"') + field("em", "Email", "email", 'autocomplete="email" inputmode="email" autocapitalize="off"') + pwField("pw", "Password (8 or more characters)", "new-password"), "Create account", `<p style="text-align:center;margin:14px 0 0" class="muted">Already have one? <a href="#/login">Log in</a></p>`));
+    wireAuth(async () => {
+      const email = $("#em").value.trim(); need(emailRx.test(email), "Enter a valid email address."); need($("#pw").value.length >= 8, "Use at least 8 characters for your password.");
+      afterLogin(await api("/auth/signup", { method: "POST", body: { name: $("#nm").value, email, password: $("#pw").value } }), "Account created");
+    });
+  }
+  function viewForgot() {
+    let stage = 1, email = "";
+    const draw = () => {
+      shell("me", stage === 1
+        ? authForm("Forgot your password?", "Enter your email and we will send you a 6-digit code.", field("em", "Email", "email", 'autocomplete="email" inputmode="email" autocapitalize="off"'), "Send me a code", `<p style="text-align:center;margin:14px 0 0"><a href="#/login">Back to log in</a></p>`)
+        : authForm("Check your email", `We sent a 6-digit code to <b>${esc(email)}</b>. It works for 15 minutes. Check spam too.`, field("cd", "6-digit code", "text", 'inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*"') + pwField("pw", "New password (8 or more characters)", "new-password"), "Set new password", `<p style="text-align:center;margin:14px 0 0"><a href="#" id="again">Send a new code</a></p>`));
+      if (stage === 2) $("#again").onclick = async (e) => { e.preventDefault(); try { await api("/auth/forgot", { method: "POST", body: { email } }); toast("New code sent"); } catch (x) { toast(x.message); } };
+      wireAuth(async () => {
+        if (stage === 1) { email = $("#em").value.trim(); need(emailRx.test(email), "Enter a valid email address."); await api("/auth/forgot", { method: "POST", body: { email } }); stage = 2; draw(); return; }
+        need(/^\d{6}$/.test($("#cd").value.trim()), "Enter the 6-digit code from the email."); need($("#pw").value.length >= 8, "Use at least 8 characters for your password.");
+        afterLogin(await api("/auth/reset", { method: "POST", body: { email, code: $("#cd").value.trim(), password: $("#pw").value } }), "Password changed. You are logged in.");
+      });
+    };
+    draw();
+  }
+
   async function viewMe() {
     const pref = themePref(), saved = favs.get();
-    shell("me", `<h1>You</h1><div id="me" class="card">Loading…</div>
+    const user = session.user;
+    const acct = user ? `<h2>Account</h2><div class="card"><div style="font-weight:700;font-size:18px">${esc(user.name || "Your account")}</div><div class="muted">${esc(user.email)}</div><div class="row"><button class="btn small" id="chname">Change name</button><button class="btn small" id="chpw">Change password</button><button class="btn small" id="logout">Log out</button></div><div id="acctform"></div><p class="small muted" style="margin:14px 0 0"><a href="#" id="delacct" style="color:var(--bad)">Delete my account</a></p></div>`
+      : `<div class="card"><h3 style="margin-bottom:4px">Keep your points safe</h3><p class="muted small" style="margin:0 0 12px">Make a free account to keep your points, badges and saved routes on any phone. Everything you added so far comes with you.</p><div class="row" style="margin:0"><a class="btn primary" href="#/signup">Create account</a><a class="btn" href="#/login">Log in</a></div></div>`;
+    shell("me", `<h1>${user ? "Hi" + (user.name ? ", " + esc(user.name.split(" ")[0]) : "") : "You"}</h1>${acct}<div id="me" class="card">Loading…</div>
       <h2>Appearance</h2><div class="card"><div class="seg" id="theme">${[["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button data-t="${v}" class="${pref === v ? "on" : ""}">${l}</button>`).join("")}</div><p class="small muted" style="margin:8px 0 0">Automatic follows your phone.</p></div>
       <h2>Saved places</h2><div class="card" id="favs">${saved.length ? saved.map((x) => `<div class="row" style="align-items:center;justify-content:space-between;margin:0 0 8px"><span><b>${esc(x.name)}</b><br><small class="muted">${esc([x.area, x.landmark].filter(Boolean).join(" · "))}</small></span><button class="btn small" data-unfav="${x.id}">Remove</button></div>`).join("") : `<p class="muted small" style="margin:0">Tap the ☆ next to a stop when you search to save it here, for example Home or Work.</p>`}</div>
       <h2>How we keep it right</h2><div class="card"><p><span class="badge community">Reported by commuters</span> One person said it. Useful, but not checked.</p><p><span class="badge verified">✓ Verified</span> Three different people confirmed the ride.</p><p><span class="badge stale">Not confirmed for 3+ months</span> Fares change, so old reports get a warning.</p><p class="small muted">If two or more people say a ride is wrong, it stops being suggested until someone confirms it again. Only fares and routes are collected. Your account is a random code on this phone, not your name.</p></div>
       <h2>Points</h2><div class="card small muted">New ride 10 · new stop 5 · confirming a ride 3 · flagging a problem 1. Badges: Newcomer, Regular (30), Route Master (80), Lagos Navigator (200).</div>`);
+    if (user) {
+      const form = (html, onsubmit) => { $("#acctform").innerHTML = `<form id="sf" style="margin-top:12px">${html}<div id="serr" class="small" style="color:var(--bad);min-height:18px"></div><button class="btn primary">Save</button></form>`; $("#sf").onsubmit = async (e) => { e.preventDefault(); try { await onsubmit(); } catch (x) { $("#serr").textContent = x.message; } }; };
+      $("#logout").onclick = async () => { try { await api("/auth/logout", { method: "POST" }); } catch {} session.clear(); toast("Logged out"); viewMe(); };
+      $("#chname").onclick = () => form(field("nn", "Your name", "text", `maxlength="40" value="${esc(user.name)}"`), async () => { const r = await api("/auth/update-profile", { method: "POST", body: { name: $("#nn").value } }); session.set(session.token, r.user); toast("Saved"); viewMe(); });
+      $("#chpw").onclick = () => form(pwField("cur", "Current password", "current-password") + pwField("np", "New password", "new-password"), async () => { await api("/auth/change-password", { method: "POST", body: { current: $("#cur").value, password: $("#np").value } }); toast("Password changed"); $("#acctform").innerHTML = ""; });
+      $("#delacct").onclick = (e) => { e.preventDefault(); form(`<p class="small">This removes your login and cannot be undone. Routes you added stay for other commuters, but are no longer linked to you.</p>` + pwField("dp", "Type your password to confirm", "current-password"), async () => { await api("/auth/delete-account", { method: "POST", body: { password: $("#dp").value } }); session.clear(); toast("Account deleted"); viewMe(); }); };
+      document.querySelectorAll("[data-eye]").forEach((b) => (b.onclick = () => { const i = $("#" + b.dataset.eye); const show = i.type === "password"; i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show"; }));
+    }
     $("#theme").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; ls.set("oya_theme", b.dataset.t); applyTheme(); document.querySelectorAll("#theme button").forEach((x) => x.classList.toggle("on", x === b)); const t = $("#themeBtn"); if (t) t.innerHTML = svg(document.documentElement.dataset.resolved === "dark" ? "sun" : "moon"); };
     $("#favs").onclick = (e) => { const b = e.target.closest("[data-unfav]"); if (!b) return; ls.set("oya_favs", favs.get().filter((x) => String(x.id) !== b.dataset.unfav)); viewMe(); };
     try { const m = await api("/me"); $("#me").innerHTML = `<div style="font-size:30px;font-weight:800">${m.points} points</div><div class="badge verified">${esc(m.badge)}</div><p class="muted" style="margin:6px 0 0">${m.rides} rides added · ${m.confirmations} confirmations · ${m.stops} stops added</p>`; } catch (e) { $("#me").textContent = e.message; }
   }
 
-  function route() { const h = location.hash || "#/"; ({ "#/add": viewAdd, "#/ride": viewCapture, "#/map": viewMap, "#/me": viewMe }[h] || viewPlan)(); window.scrollTo(0, 0); }
+  function route() { const h = location.hash || "#/"; ({ "#/add": viewAdd, "#/ride": viewCapture, "#/map": viewMap, "#/me": viewMe, "#/login": viewLogin, "#/signup": viewSignup, "#/forgot": viewForgot }[h] || viewPlan)(); window.scrollTo(0, 0); }
   window.addEventListener("hashchange", route);
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   route();
