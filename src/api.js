@@ -43,13 +43,28 @@ router.get("/health", (req, res) => res.json({ ok: true }));
 
 // ---- stops ----
 router.get("/stops", wrap(async (req, res) => {
-  const q = clean(req.query.q, 60).toLowerCase();
+  const q = clean(req.query.q, 60).toLowerCase().replace(/[%_]/g, "");
   const near = req.query.lat && req.query.lng ? { lat: Number(req.query.lat), lng: Number(req.query.lng) } : null;
-  const { rows } = q
-    ? await pool.query("SELECT * FROM oya_stops WHERE lower(name) LIKE $1 OR lower(area) LIKE $1 OR lower(landmark) LIKE $1 ORDER BY name LIMIT 30", ["%" + q.replace(/[%_]/g, "") + "%"])
-    : await pool.query("SELECT * FROM oya_stops ORDER BY name LIMIT 500");
+  let rows;
+  if (q) {
+    // Names that start with what you typed come first, then names that contain it, then area and landmark matches.
+    ({ rows } = await pool.query(
+      `SELECT * FROM oya_stops WHERE lower(name) LIKE $1 OR lower(area) LIKE $1 OR lower(landmark) LIKE $1
+       ORDER BY (lower(name) LIKE $2) DESC, (lower(name) LIKE $1) DESC, name LIMIT 30`, ["%" + q + "%", q + "%"]));
+  } else if (req.query.popular) {
+    // Busiest stops: the ones with the most rides leaving or arriving.
+    ({ rows } = await pool.query(
+      `SELECT s.*, count(l.id) AS n FROM oya_stops s LEFT JOIN oya_legs l ON l.from_stop = s.id OR l.to_stop = s.id
+       GROUP BY s.id ORDER BY n DESC, s.name LIMIT 8`));
+  } else {
+    ({ rows } = await pool.query("SELECT * FROM oya_stops ORDER BY name LIMIT 500"));
+  }
   let out = rows.map(stopOut);
-  if (near && Number.isFinite(near.lat)) out = out.map((s) => ({ ...s, meters: Math.round(haversine(near, s)) })).sort((a, b) => a.meters - b.meters);
+  if (near && Number.isFinite(near.lat) && Number.isFinite(near.lng)) {
+    out = out.map((s) => ({ ...s, meters: Math.round(haversine(near, s)) }));
+    if (!q && !req.query.popular) out.sort((a, b) => a.meters - b.meters);
+    if (req.query.limit) out = out.slice(0, Math.min(20, Number(req.query.limit) || 20));
+  }
   res.json({ stops: out });
 }));
 

@@ -15,50 +15,108 @@
     if (!r.ok) throw new Error((j && j.error) || "Something went wrong. Please try again.");
     return j;
   }
+  // ---- light / dark ----
+  const ICON = {
+    go: '<path d="M3 11l18-8-8 18-2-8-8-2z"/>', add: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>', rec: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+    map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/>', me: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', moon: '<path d="M21 13A9 9 0 1111 3a7 7 0 0010 10z"/>',
+    swap: '<path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/>', share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
+  };
+  const svg = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const themePref = () => ls.get("oya_theme", "auto");
+  function applyTheme() {
+    const pref = themePref(), dark = pref === "dark" || (pref === "auto" && mq.matches);
+    document.documentElement.dataset.resolved = dark ? "dark" : "light";
+    const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = dark ? "#0b1220" : "#2563eb";
+  }
+  mq.addEventListener && mq.addEventListener("change", applyTheme);
+  applyTheme();
+  function toggleTheme() { const dark = document.documentElement.dataset.resolved === "dark"; ls.set("oya_theme", dark ? "light" : "dark"); applyTheme(); const b = $("#themeBtn"); if (b) b.innerHTML = svg(dark ? "moon" : "sun"); }
+
   function toast(m) { document.querySelectorAll(".toast").forEach((x) => x.remove()); const t = document.createElement("div"); t.className = "toast"; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 2800); }
   const here = () => new Promise((res, rej) => { if (!navigator.geolocation) return rej(new Error("Your phone cannot share its location here.")); navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }), () => rej(new Error("Could not get your location. Allow location for Oya, or pick a stop by name.")), { enableHighAccuracy: true, timeout: 15000 }); });
 
   function shell(view, body) {
-    const tabs = [["plan", "#/", "🧭", "Go"], ["add", "#/add", "➕", "Add ride"], ["capture", "#/ride", "🎙️", "Record"], ["map", "#/map", "🗺️", "Map"], ["me", "#/me", "👤", "Me"]];
-    app.innerHTML = `<header><div class="logo"><img src="/icon.svg" width="30" height="30" alt="">Oya</div></header>${body}<nav class="tabs">${tabs.map(([v, h, i, t]) => `<a href="${h}" class="${view === v ? "on" : ""}"><b>${i}</b>${t}</a>`).join("")}</nav>`;
+    const tabs = [["plan", "#/", "go", "Go"], ["add", "#/add", "add", "Add ride"], ["capture", "#/ride", "rec", "Record"], ["map", "#/map", "map", "Map"], ["me", "#/me", "me", "Me"]];
+    const dark = document.documentElement.dataset.resolved === "dark";
+    app.innerHTML = `<header><div class="logo"><img src="/icon.svg" width="30" height="30" alt="">Oya</div><button class="icon-btn" id="themeBtn" aria-label="Switch between light and dark">${svg(dark ? "sun" : "moon")}</button></header>${navigator.onLine === false ? `<div class="offline">You are offline. Searching needs a connection.</div>` : ""}${body}<nav class="tabs">${tabs.map(([v, h, i, t]) => `<a href="${h}" class="${view === v ? "on" : ""}">${svg(i)}${t}</a>`).join("")}</nav>`;
+    $("#themeBtn").onclick = toggleTheme;
   }
 
-  // ---- a box that searches stops as you type ----
-  function stopPicker(host, { label, onPick, allowHere = true, placeholder = "Type a stop, junction or landmark" }) {
+  // ---- places you used before, and places you starred ----
+  const recents = { get: () => ls.get("oya_recent", []), add(st) { const a = this.get().filter((x) => x.id !== st.id); a.unshift({ id: st.id, name: st.name, area: st.area || "", landmark: st.landmark || "" }); ls.set("oya_recent", a.slice(0, 6)); } };
+  const favs = { get: () => ls.get("oya_favs", []), has(id) { return this.get().some((x) => x.id === id); }, toggle(st) { let a = this.get(); if (this.has(st.id)) a = a.filter((x) => x.id !== st.id); else a.unshift({ id: st.id, name: st.name, area: st.area || "", landmark: st.landmark || "" }); ls.set("oya_favs", a.slice(0, 20)); } };
+  async function geoAllowed() { try { const r = await navigator.permissions.query({ name: "geolocation" }); return r.state === "granted"; } catch { return false; } }
+
+  // ---- a box that searches stops as you type, and offers suggestions when you tap it ----
+  function stopPicker(host, { label, onPick, allowHere = true, placeholder = "Search a stop, junction or landmark" }) {
+    host.className = "pk";
     host.innerHTML = `<label class="f">${label}</label><input type="search" autocomplete="off" placeholder="${placeholder}"><div class="sug" hidden></div><div class="small muted pick"></div>`;
     const inp = $("input", host), box = $(".sug", host), pick = $(".pick", host);
-    let timer, chosen = null;
-    const set = (v, text) => { chosen = v; inp.value = text; box.hidden = true; pick.textContent = v && v.stopId ? "" : v ? "Using your current location" : ""; onPick(v); };
-    inp.oninput = () => {
-      chosen = null; onPick(null); clearTimeout(timer);
-      const q = inp.value.trim();
-      timer = setTimeout(async () => {
-        let items = [];
-        if (allowHere && q.length < 2) items.push(`<button data-here="1">📍 <b>My location</b></button>`);
-        if (q.length >= 2) { try { const { stops } = await api("/stops?q=" + encodeURIComponent(q)); items = items.concat(stops.map((s) => `<button data-id="${s.id}" data-name="${esc(s.name)}">🚏 ${esc(s.name)}<br><small>${esc([s.area, s.landmark].filter(Boolean).join(" · "))}</small></button>`)); if (!stops.length) items.push(`<button disabled><small>No stop called that yet. You can add it from the Add ride tab.</small></button>`); } catch (e) { items.push(`<button disabled><small>${esc(e.message)}</small></button>`); } }
-        box.innerHTML = items.join(""); box.hidden = !items.length;
-      }, 200);
+    let timer, chosen = null, token = 0, stopsById = new Map();
+    const row = (st, sub, meters) => { stopsById.set(String(st.id), st); return `<div class="it" role="button" tabindex="0" data-id="${st.id}"><span class="ico">🚏</span><span class="tx"><b>${esc(st.name)}</b><small>${esc(sub || [st.area, st.landmark].filter(Boolean).join(" · "))}</small></span>${meters != null ? `<span class="m">${meters < 1000 ? meters + " m" : (meters / 1000).toFixed(1) + " km"}</span>` : ""}<button class="star ${favs.has(st.id) ? "on" : ""}" data-star="${st.id}" aria-label="Save this place">${favs.has(st.id) ? "★" : "☆"}</button></div>`; };
+    const sec = (title, items) => (items.length ? `<div class="hd">${title}</div>${items.join("")}` : "");
+    const set = (v, text) => { chosen = v; inp.value = text; box.hidden = true; pick.textContent = v && !v.stopId ? "Using your current location" : ""; onPick(v); };
+    const render = (html) => { box.innerHTML = html; box.hidden = !html; };
+    async function suggest() {
+      const my = ++token, q = inp.value.trim();
+      if (q.length >= 2) {
+        try { const { stops } = await api("/stops?q=" + encodeURIComponent(q)); if (my !== token) return; render(stops.length ? stops.map((s) => row(s)).join("") : `<div class="it"><span class="tx"><small>No stop called that yet. You can add it from the Add ride tab.</small></span></div>`); } catch (e) { render(`<div class="it"><span class="tx"><small>${esc(e.message)}</small></span></div>`); }
+        return;
+      }
+      if (q.length) return render("");
+      let html = allowHere ? `<div class="it" role="button" tabindex="0" data-here="1"><span class="ico">📍</span><span class="tx"><b>My location</b><small>Use where you are now</small></span></div>` : "";
+      html += sec("Saved places", favs.get().map((x) => row(x)));
+      html += sec("Recent", recents.get().filter((r) => !favs.has(r.id)).slice(0, 4).map((x) => row(x)));
+      render(html + `<div class="hd">Near you and popular</div><div class="it"><span class="tx"><small>Loading…</small></span></div>`);
+      let near = [], pop = [];
+      try {
+        if (await geoAllowed()) { const p = await here(); near = (await api(`/stops?lat=${p.lat}&lng=${p.lng}&limit=5`)).stops.filter((s) => s.meters <= 3000); }
+        pop = (await api("/stops?popular=1")).stops;
+      } catch {}
+      if (my !== token) return;
+      const seen = new Set();
+      const fresh = (arr) => arr.filter((s) => !seen.has(s.id) && seen.add(s.id));
+      const nearHtml = sec("Near you", fresh(near).map((s) => row(s, null, s.meters)));
+      const popHtml = sec("Popular stops", fresh(pop).slice(0, 6).map((s) => row(s)));
+      const hint = !near.length && !allowHere ? "" : "";
+      render(html + nearHtml + popHtml + (nearHtml || popHtml ? "" : `<div class="it"><span class="tx"><small>No stops yet. Add a ride and its stops will show up here.</small></span></div>`) + hint);
+    }
+    inp.oninput = () => { chosen = null; onPick(null); clearTimeout(timer); timer = setTimeout(suggest, 180); };
+    inp.onfocus = () => { suggest(); setTimeout(() => host.scrollIntoView({ block: "start", behavior: "smooth" }), 250); };
+    document.addEventListener("click", (e) => { if (!host.contains(e.target)) box.hidden = true; });
+    const choose = (el) => {
+      if (el.dataset.here) { pick.textContent = "Finding you…"; here().then((p) => set({ lat: p.lat, lng: p.lng }, "My location")).catch((er) => { pick.textContent = er.message; box.hidden = true; }); }
+      else if (el.dataset.id) { const st = stopsById.get(el.dataset.id); recents.add(st); set({ stopId: st.id }, st.name); }
     };
-    inp.onfocus = () => { if (!inp.value) inp.oninput(); };
-    box.onclick = async (e) => {
-      const b = e.target.closest("button"); if (!b) return;
-      if (b.dataset.here) { try { pick.textContent = "Finding you…"; const p = await here(); set({ lat: p.lat, lng: p.lng }, "My location"); } catch (er) { pick.textContent = er.message; box.hidden = true; } }
-      else if (b.dataset.id) set({ stopId: Number(b.dataset.id) }, b.dataset.name);
+    box.onclick = (e) => {
+      const star = e.target.closest("[data-star]");
+      if (star) { const st = stopsById.get(star.dataset.star); favs.toggle(st); star.classList.toggle("on", favs.has(st.id)); star.textContent = favs.has(st.id) ? "★" : "☆"; toast(favs.has(st.id) ? "Saved to your places" : "Removed from saved places"); return; }
+      const it = e.target.closest(".it[data-id],.it[data-here]"); if (it) choose(it);
     };
-    return { get: () => chosen, set };
+    box.onkeydown = (e) => { if (e.key === "Enter") { const it = e.target.closest(".it[data-id],.it[data-here]"); if (it) choose(it); } };
+    return { get: () => chosen, set, stopsById };
   }
 
   // ---- PLAN A JOURNEY ----
   function viewPlan() {
-    const p = ls.get("oya_pref", "easiest"); let from = null, to = null, pref = p;
-    shell("plan", `<h1>Where are you going?</h1><p class="muted" style="margin-top:0">Real danfo, BRT and keke routes, with fares from people who ride them.</p>
-      <div id="stats" class="small muted"></div>
-      <div id="f"></div><div id="t"></div>
+    let from = null, to = null, pref = ls.get("oya_pref", "easiest");
+    shell("plan", `<h1>Where are you going?</h1><p class="muted" style="margin:0 0 10px">Real danfo, BRT and keke routes, with fares from people who ride them.</p>
+      <div class="card planner"><div id="f"></div><div id="t"></div><button class="icon-btn swap" id="swap" aria-label="Swap start and end">${svg("swap")}</button></div>
       <div class="chips" id="prefs">${[["easiest", "Easiest"], ["fastest", "Fastest"], ["cheapest", "Affordable"], ["fewest", "Fewest changes"]].map(([v, l]) => `<button class="chip ${pref === v ? "on" : ""}" data-p="${v}">${l}</button>`).join("")}</div>
-      <button class="btn primary big" id="go">Show me how to get there</button><div id="out"></div>`);
+      <button class="btn primary big" id="go">Show me how to get there</button><div id="out"></div><div id="stats" class="small muted" style="margin-top:18px;text-align:center"></div>`);
     api("/stats").then((s) => { $("#stats").textContent = s.rides ? `${s.rides} rides and ${s.stops} stops added by ${s.contributors} commuters. ${s.verified} verified.` : "No routes yet. Be the first to add one."; }).catch(() => {});
     const pf = stopPicker($("#f"), { label: "From", onPick: (v) => (from = v) });
     const pt = stopPicker($("#t"), { label: "To", onPick: (v) => (to = v), allowHere: false });
+    $("#swap").onclick = () => {
+      const f = pf.get(), t = pt.get();
+      if (f && !f.stopId) return toast("My location can only be the starting point.");
+      const nameOf = (picker, v) => (v ? ($("input", picker === pf ? $("#f") : $("#t")).value) : "");
+      const fn = nameOf(pf, f), tn = nameOf(pt, t);
+      if (t) pf.set(t, tn); else { $("input", $("#f")).value = ""; pf.set(null, ""); }
+      if (f) pt.set(f, fn); else { $("input", $("#t")).value = ""; pt.set(null, ""); }
+    };
     $("#prefs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; pref = b.dataset.p; ls.set("oya_pref", pref); document.querySelectorAll("#prefs .chip").forEach((c) => c.classList.toggle("on", c === b)); };
     $("#go").onclick = async () => {
       const f = pf.get(), t = pt.get();
@@ -66,16 +124,18 @@
       const q = new URLSearchParams({ pref });
       if (f.stopId) q.set("fromStop", f.stopId); else { q.set("fromlat", f.lat); q.set("fromlng", f.lng); }
       if (t.stopId) q.set("toStop", t.stopId); else { q.set("tolat", t.lat); q.set("tolng", t.lng); }
-      const out = $("#out"); out.innerHTML = `<p class="empty">Looking…</p>`;
-      try { const r = await api("/journey?" + q); out.innerHTML = renderOptions(r); bindOptions(out); } catch (e) { out.innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
+      const out = $("#out"); out.innerHTML = `<div class="sk"></div><div class="sk"></div>`;
+      document.activeElement && document.activeElement.blur();
+      try { const r = await api("/journey?" + q); out.innerHTML = renderOptions(r); bindOptions(out, r); out.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { out.innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
     };
   }
+  const arrive = (min) => new Date(Date.now() + min * 60000).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" });
   const trustBadge = (s) => s.status === "verified" ? `<span class="badge verified">✓ Verified</span>` : `<span class="badge community">Reported by commuters</span>`;
   function renderOptions(r) {
     if (!r.options.length) return `<div class="card"><h3>No route yet</h3><p class="muted">${r.reason === "no-stop-near-start" ? "There is no stop near where you are yet." : r.reason === "no-stop-near-end" ? "There is no stop near your destination yet." : "Nobody has added a ride that connects these two places."} You can fix that: ride it once and add it, and the next person gets directions.</p><a class="btn primary" href="#/add">Add a ride</a></div>`;
-    return r.options.map((o, i) => `<div class="card opt"><div class="top"><div><div class="big">${o.minutes} min</div><div class="small muted">${o.changes === 0 ? "No changes" : o.changes + " change" + (o.changes > 1 ? "s" : "")} · ${o.walkMinutes} min walking</div></div><div class="fare">${o.fare != null ? "≈ " + naira(o.fare) : "fare not reported"}</div></div>
+    return r.options.map((o, i) => `<div class="card opt"><div class="top"><div><div class="big">${o.minutes} min</div><div class="small muted">${o.changes === 0 ? "No changes" : o.changes + " change" + (o.changes > 1 ? "s" : "")} · ${o.walkMinutes} min walking</div><div class="eta">Leave now, arrive about ${arrive(o.minutes)}</div></div><div class="fare">${o.fare != null ? "≈ " + naira(o.fare) : "fare not reported"}</div></div>
       <div style="margin:6px 0">${o.tags.map((t) => `<span class="badge">${esc(t)}</span>`).join("")}${o.weakest ? `<span class="badge community">Some rides not yet verified</span>` : `<span class="badge verified">All rides verified</span>`}</div>
-      <ol class="steps">${o.steps.map(renderStep).join("")}</ol></div>`).join("") + `<p class="small muted">Fares are what commuters last reported. They can change, so keep a little extra.</p>`;
+      <ol class="steps">${o.steps.map(renderStep).join("")}</ol><div class="row"><button class="btn small" data-share="${i}">${svg("share").replace("<svg", '<svg width="16" height="16"')} Share this route</button></div></div>`).join("") + `<p class="small muted">Fares are what commuters last reported. They can change, so keep a little extra.</p>`;
   }
   function renderStep(s) {
     if (s.kind === "walk") { const n = s.toStopInfo; return `<li><span class="ic">🚶</span>${s.final ? `Walk about ${s.minutes} min to your destination.` : `Walk about ${s.minutes} min (${s.meters} m) to <b>${esc(n ? n.name : "the next stop")}</b>${n && n.landmark ? `, ${esc(n.landmark)}` : ""}.`}</li>`; }
@@ -84,8 +144,14 @@
       <div class="small muted">${s.minutes} min · ${s.fare != null ? naira(s.fare) : "fare not reported"} ${trustBadge(s)}${s.stale ? `<span class="badge stale">Not confirmed for 3+ months</span>` : ""}${s.lastVerified ? ` · last confirmed ${esc(s.lastVerified)}` : ""}</div>
       <div class="row">${s.legIds.map((id) => `<button class="btn small" data-confirm="${id}">👍 Still right</button><button class="btn small" data-flag="${id}">👎 Wrong now</button>`).join("")}</div></li>`;
   }
-  function bindOptions(root) {
+  function shareText(o) {
+    const lines = o.steps.map((s) => s.kind === "walk" ? (s.final ? `Walk ${s.minutes} min to your destination.` : `Walk ${s.minutes} min to ${(s.toStopInfo || {}).name || "the next stop"}.`) : `${(MODES[s.mode] || ["Ride"])[0]}${s.vehicle ? " going to " + s.vehicle : ""}: board at ${(s.boardInfo || {}).name}, get off at ${(s.alightInfo || {}).name}${s.fare != null ? " (" + naira(s.fare) + ")" : ""}.`);
+    return `Oya route: about ${o.minutes} min${o.fare != null ? ", about " + naira(o.fare) : ""}\n${lines.map((l, i) => i + 1 + ". " + l).join("\n")}\nFound on Oya.`;
+  }
+  function bindOptions(root, data) {
     root.onclick = async (e) => {
+      const sh = e.target.closest("[data-share]");
+      if (sh) { const text = shareText(data.options[Number(sh.dataset.share)]); try { if (navigator.share) await navigator.share({ title: "Oya route", text }); else { await navigator.clipboard.writeText(text); toast("Copied. Paste it in WhatsApp."); } } catch {} return; }
       const c = e.target.closest("[data-confirm]"), f = e.target.closest("[data-flag]"); if (!c && !f) return;
       try {
         if (c) { const fare = prompt("Did you pay a different fare? Type it, or leave empty if it is still the same.", ""); const body = {}; if (fare && Number(fare) >= 0) body.fare = Number(fare); await api(`/legs/${c.dataset.confirm}/confirm`, { method: "POST", body }); toast("Thanks. You helped keep this right."); }
@@ -179,10 +245,15 @@
 
   // ---- ME ----
   async function viewMe() {
+    const pref = themePref(), saved = favs.get();
     shell("me", `<h1>You</h1><div id="me" class="card">Loading…</div>
+      <h2>Appearance</h2><div class="card"><div class="seg" id="theme">${[["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button data-t="${v}" class="${pref === v ? "on" : ""}">${l}</button>`).join("")}</div><p class="small muted" style="margin:8px 0 0">Automatic follows your phone.</p></div>
+      <h2>Saved places</h2><div class="card" id="favs">${saved.length ? saved.map((x) => `<div class="row" style="align-items:center;justify-content:space-between;margin:0 0 8px"><span><b>${esc(x.name)}</b><br><small class="muted">${esc([x.area, x.landmark].filter(Boolean).join(" · "))}</small></span><button class="btn small" data-unfav="${x.id}">Remove</button></div>`).join("") : `<p class="muted small" style="margin:0">Tap the ☆ next to a stop when you search to save it here, for example Home or Work.</p>`}</div>
       <h2>How we keep it right</h2><div class="card"><p><span class="badge community">Reported by commuters</span> One person said it. Useful, but not checked.</p><p><span class="badge verified">✓ Verified</span> Three different people confirmed the ride.</p><p><span class="badge stale">Not confirmed for 3+ months</span> Fares change, so old reports get a warning.</p><p class="small muted">If two or more people say a ride is wrong, it stops being suggested until someone confirms it again. Only fares and routes are collected. Your account is a random code on this phone, not your name.</p></div>
       <h2>Points</h2><div class="card small muted">New ride 10 · new stop 5 · confirming a ride 3 · flagging a problem 1. Badges: Newcomer, Regular (30), Route Master (80), Lagos Navigator (200).</div>`);
-    try { const m = await api("/me"); $("#me").innerHTML = `<div class="big" style="font-size:30px;font-weight:800">${m.points} points</div><div class="badge verified">${esc(m.badge)}</div><p class="muted">${m.rides} rides added · ${m.confirmations} confirmations · ${m.stops} stops added</p>`; } catch (e) { $("#me").textContent = e.message; }
+    $("#theme").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; ls.set("oya_theme", b.dataset.t); applyTheme(); document.querySelectorAll("#theme button").forEach((x) => x.classList.toggle("on", x === b)); const t = $("#themeBtn"); if (t) t.innerHTML = svg(document.documentElement.dataset.resolved === "dark" ? "sun" : "moon"); };
+    $("#favs").onclick = (e) => { const b = e.target.closest("[data-unfav]"); if (!b) return; ls.set("oya_favs", favs.get().filter((x) => String(x.id) !== b.dataset.unfav)); viewMe(); };
+    try { const m = await api("/me"); $("#me").innerHTML = `<div style="font-size:30px;font-weight:800">${m.points} points</div><div class="badge verified">${esc(m.badge)}</div><p class="muted" style="margin:6px 0 0">${m.rides} rides added · ${m.confirmations} confirmations · ${m.stops} stops added</p>`; } catch (e) { $("#me").textContent = e.message; }
   }
 
   function route() { const h = location.hash || "#/"; ({ "#/add": viewAdd, "#/ride": viewCapture, "#/map": viewMap, "#/me": viewMe }[h] || viewPlan)(); window.scrollTo(0, 0); }

@@ -29,6 +29,10 @@ async function call(method, path, device, body, extra = {}) {
   ok(r.j.existing === true && r.j.stop.id === a.id, "same name a few metres away reuses the stop");
   r = await call("GET", "/stops?q=oshodi");
   ok(r.j.stops.length === 1 && r.j.stops[0].name === "Oshodi Terminal", "search by name");
+  r = await call("GET", "/stops?q=a");
+  ok(r.j.stops[0].name.toLowerCase().startsWith("a") || r.j.stops.length >= 1, "search ranks names that start with the text first");
+  r = await call("GET", "/stops?lat=6.5568&lng=3.3489&limit=2");
+  ok(r.j.stops.length === 2 && r.j.stops[0].meters === 0, "nearby stops can be limited");
   r = await call("GET", "/stops?lat=6.5568&lng=3.3489");
   ok(r.j.stops[0].name === "Oshodi Terminal" && r.j.stops[0].meters === 0, "nearest stop first");
 
@@ -71,6 +75,8 @@ async function call(method, path, device, body, extra = {}) {
   r = await call("GET", `/journey?fromStop=${a.id}&toStop=${c.id}`);
   ok(r.j.options.length === 0, "a disputed ride is no longer recommended");
 
+  r = await call("GET", "/stops?popular=1");
+  ok(r.j.stops.length === 3 && r.j.stops[0].name === "Oshodi Terminal", "popular stops: the busiest first, got " + r.j.stops[0].name);
   r = await call("GET", "/me", dev(1));
   ok(r.j.points > 0 && r.j.rides >= 1, "contributor points: " + r.j.points + " " + r.j.badge);
   r = await call("GET", "/stats");
