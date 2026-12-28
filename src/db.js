@@ -60,6 +60,43 @@ async function init() {
       expires_at TIMESTAMPTZ NOT NULL
     );
     CREATE INDEX IF NOT EXISTS oya_sessions_user ON oya_sessions (user_id);
+    ALTER TABLE oya_users ADD COLUMN IF NOT EXISTS verify_hash TEXT;
+    ALTER TABLE oya_users ADD COLUMN IF NOT EXISTS verify_expires TIMESTAMPTZ;
+    ALTER TABLE oya_users ADD COLUMN IF NOT EXISTS verify_tries INT NOT NULL DEFAULT 0;
+    ALTER TABLE oya_stops ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE oya_legs ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE oya_reports ADD COLUMN IF NOT EXISTS period TEXT NOT NULL DEFAULT 'any';
+    CREATE TABLE IF NOT EXISTS oya_abuse (
+      id SERIAL PRIMARY KEY,
+      target TEXT NOT NULL CHECK (target IN ('stop','leg')),
+      target_id INT NOT NULL,
+      device TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      resolved BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS oya_abuse_open ON oya_abuse (resolved, target, target_id);
+    CREATE TABLE IF NOT EXISTS oya_notes (
+      id SERIAL PRIMARY KEY,
+      leg_id INT NOT NULL REFERENCES oya_legs(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('traffic','queue','not_running','closed')),
+      device TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS oya_notes_leg ON oya_notes (leg_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS oya_trips (
+      token TEXT PRIMARY KEY,
+      device TEXT NOT NULL,
+      from_name TEXT NOT NULL,
+      to_name TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      lat DOUBLE PRECISION,
+      lng DOUBLE PRECISION,
+      ended BOOLEAN NOT NULL DEFAULT false,
+      pinged_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS oya_resets (
       id SERIAL PRIMARY KEY,
       user_id INT NOT NULL REFERENCES oya_users(id) ON DELETE CASCADE,

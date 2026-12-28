@@ -12,10 +12,10 @@ async function call(method, path, device, body, extra = {}) {
 }
 (async () => {
   const pool = new Pool({ connectionString: DB });
-  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "test-salt", ADMIN_TOKEN: "test-admin-token-1234567", PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
+  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "test-salt", ADMIN_TOKEN: "test-admin-token-1234567", AUTH_LIMIT: "1000", MAIL_LIMIT: "1000", ADMIN_EMAILS: "boss@example.com", PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
   let serverLog = ""; srv.stdout.on("data", (d) => { serverLog += d; process.stdout.write(d); });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/health")).ok) break; } catch {} await new Promise((r) => setTimeout(r, 250)); }
-  try { await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets RESTART IDENTITY CASCADE"); } catch {}
+  try { await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets, oya_abuse, oya_notes, oya_trips RESTART IDENTITY CASCADE"); } catch {}
   ok((await call("GET", "/health")).j.ok, "health");
   let r = await call("POST", "/stops", null, { name: "Yaba Bus Stop", lat: 6.5095, lng: 3.3711 });
   ok(r.s === 400, "adding a stop without a device id is refused");
@@ -157,6 +157,52 @@ async function call(method, path, device, body, extra = {}) {
   ok(r.s === 401, "deleted account cannot log in");
   r = await call("GET", "/stops?q=surulere");
   ok(r.j.stops.length === 1, "rides added by a deleted account stay for others");
+
+  // ---- email confirmation, moderation, time of day, notes, trips ----
+  const lastCode = (word) => (serverLog.match(new RegExp(word + " code is (\\d{6})", "g")) || []).pop().match(/\d{6}/)[0];
+  r = await call("POST", "/auth/signup", dev(20), { email: "kemi@example.com", password: "kemi password 1" });
+  const kt = r.j.token; ok(r.j.user.verified === false, "new accounts start unconfirmed");
+  await new Promise((x) => setTimeout(x, 300));
+  const vc = lastCode("confirmation");
+  r = await call("POST", "/auth/verify", null, { code: vc === "000000" ? "111111" : "000000" }, bearer(kt)); ok(r.s === 400, "wrong confirmation code refused");
+  r = await call("POST", "/auth/verify", null, { code: vc }, bearer(kt)); ok(r.s === 200 && r.j.user.verified === true, "right code confirms the email");
+  r = await call("POST", "/auth/signup", dev(21), { email: "boss@example.com", password: "boss password 1" }); const bt = r.j.token;
+  r = await call("GET", "/admin/reports", null, null, bearer(bt)); ok(r.s === 403, "admin screen refused until the email is confirmed");
+  await new Promise((x) => setTimeout(x, 300)); await call("POST", "/auth/verify", null, { code: lastCode("confirmation") }, bearer(bt));
+  r = await call("GET", "/admin/reports", null, null, bearer(bt)); ok(r.s === 200, "confirmed admin email can open the admin screen");
+  r = await call("GET", "/admin/reports", null, null, bearer(kt)); ok(r.s === 403, "other users cannot");
+  const p1 = await mk("novo stop one", 6.60, 3.30, 30), p2 = await mk("novo stop two", 6.62, 3.31, 30);
+  r = await call("POST", "/legs", dev(30), { from: p1.id, to: p2.id, mode: "danfo", vehicle: "Novo", fare: 200, minutes: 15 }); const legId = r.j.id;
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}`); ok(r.j.options.length >= 1 && r.j.options[0].fare === 200, "ride is found");
+  for (const d of [31, 32]) await call("POST", "/report", dev(d), { target: "leg", id: legId, reason: "spam" });
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}`); ok(r.j.options.some((o) => o.steps.some((s) => s.kind === "ride")), "two reports do not hide a ride");
+  await call("POST", "/report", dev(33), { target: "leg", id: legId, reason: "spam" });
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}`); ok(!r.j.options.some((o) => o.steps.some((s) => s.kind === "ride")), "three different reports hide it");
+  r = await call("GET", "/admin/reports", null, null, bearer(bt)); ok(r.j.reports.length === 1 && r.j.reports[0].people === 3, "admin sees the report");
+  await call("POST", "/admin/reports/resolve", null, { target: "leg", id: legId, action: "restore" }, bearer(bt));
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}`); ok(r.j.options.some((o) => o.steps.some((s) => s.kind === "ride")), "admin can restore it");
+  // time of day
+  await call("POST", `/legs/${legId}/confirm`, dev(34), { fare: 500, minutes: 40, period: "night" });
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}&when=night`); ok(r.j.options[0].fare === 500 && r.j.period === "night", "night fare used at night: " + r.j.options[0].fare);
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}&when=peak`); ok(r.j.options[0].fare !== 500, "other times fall back to the general fare");
+  // live notes
+  r = await call("POST", `/legs/${legId}/note`, dev(35), { kind: "traffic" }); ok(r.s === 200, "rider can add a note");
+  await call("POST", `/legs/${legId}/note`, dev(36), { kind: "traffic" });
+  r = await call("POST", `/legs/${legId}/note`, dev(35), { kind: "bogus" }); ok(r.s === 400, "unknown note refused");
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}`);
+  const ride = r.j.options[0].steps.find((x) => x.kind === "ride"); ok(ride.notes.length === 1 && ride.notes[0].kind === "traffic" && ride.notes[0].people === 2, "notes show on the ride");
+  await pool.query("UPDATE oya_notes SET created_at = now() - interval '4 hours'");
+  r = await call("GET", `/journey?fromStop=${p1.id}&toStop=${p2.id}`); ok(r.j.options[0].steps.find((x) => x.kind === "ride").notes.length === 0, "notes expire after 3 hours");
+  // share my trip
+  r = await call("POST", "/trips", dev(40), { from: "Novo Stop One", to: "Novo Stop Two", summary: "Danfo" }); ok(r.s === 201 && r.j.token.length === 16, "trip link created");
+  const tk = r.j.token;
+  r = await call("GET", "/trips/" + tk); ok(r.s === 200 && r.j.lat === null && !r.j.over, "anyone with the link can open it");
+  r = await call("POST", `/trips/${tk}/ping`, dev(41), { lat: 6.5, lng: 3.4 }); ok(r.j.ok === false, "only the owner can update the location");
+  r = await call("POST", `/trips/${tk}/ping`, dev(40), { lat: 6.5, lng: 3.4 }); ok(r.j.ok === true, "owner updates the location");
+  r = await call("GET", "/trips/" + tk); ok(r.j.lat === 6.5 && r.j.lng === 3.4 && !("device" in r.j), "viewer sees the location and nothing private");
+  await call("POST", `/trips/${tk}/end`, dev(40), {});
+  r = await call("GET", "/trips/" + tk); ok(r.j.over === true && r.j.lat === null, "ending the trip removes the location");
+  r = await call("GET", "/trips/not-a-token"); ok(r.s === 404, "bad link gives 404");
 
   srv.kill(); await pool.end();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED"); process.exit(fails ? 1 : 0);

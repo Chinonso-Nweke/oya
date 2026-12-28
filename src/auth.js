@@ -33,7 +33,17 @@ function pwProblem(pw) {
   if (/^(12345678|password|11111111|qwertyui)/i.test(pw)) return "That password is too easy to guess. Try something longer.";
   return null;
 }
-const userOut = (u) => ({ id: u.id, email: u.email, name: u.name, verified: u.verified });
+const adminList = () => (process.env.ADMIN_EMAILS || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+const isAdmin = (u) => !!u && u.verified && adminList().includes(String(u.email).toLowerCase());
+const userOut = (u) => ({ id: u.id, email: u.email, name: u.name, verified: u.verified, admin: isAdmin(u) });
+
+// Emails a 6-digit code to confirm the address belongs to the person who signed up.
+async function sendVerification(u) {
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+  await pool.query("UPDATE oya_users SET verify_hash=$2, verify_expires=now() + interval '30 minutes', verify_tries=0 WHERE id=$1", [u.id, sha(code + ":v:" + u.id)]);
+  await mailer.send({ to: u.email, subject: "Confirm your email for Oya", text: `Your Oya confirmation code is ${code}.\n\nIt works for 30 minutes. If you did not sign up, ignore this email.`,
+    html: `<p>Your Oya confirmation code is</p><p style="font-size:30px;font-weight:800;letter-spacing:6px">${code}</p><p>It works for 30 minutes. If you did not sign up, ignore this email.</p>` });
+}
 
 // The id that contributions are stored under: the account when signed in, otherwise this phone.
 const userKey = (id) => sha((process.env.DEVICE_SALT || "") + "user:" + id);
@@ -69,8 +79,8 @@ async function attachUser(req, res, next) {
 }
 const needUser = (req, res, next) => (req.user ? next() : next(fail(401, "Please log in first.")));
 
-const tight = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: "Too many attempts. Please wait 15 minutes and try again." });
-const mailLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 6, message: "Too many emails requested. Please try again in an hour." });
+const tight = rateLimit({ windowMs: 15 * 60 * 1000, max: Number(process.env.AUTH_LIMIT) || 20, message: "Too many attempts. Please wait 15 minutes and try again." });
+const mailLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: Number(process.env.MAIL_LIMIT) || 6, message: "Too many emails requested. Please try again in an hour." });
 
 router.post("/signup", tight, wrap(async (req, res) => {
   const email = normEmail(req.body.email), name = String(req.body.name || "").replace(/\s+/g, " ").trim().slice(0, 40);
@@ -80,6 +90,7 @@ router.post("/signup", tight, wrap(async (req, res) => {
   if (ex.length) throw fail(409, "That email already has an account. Log in, or use Forgot password.");
   const { rows } = await pool.query("INSERT INTO oya_users (email, name, pass_hash) VALUES ($1,$2,$3) RETURNING *", [email, name, hashPassword(req.body.password)]);
   await claimDevice(rows[0].id, deviceKey(req));
+  try { await sendVerification(rows[0]); } catch (e) { console.error("verification mail failed:", e.message); }
   res.status(201).json({ token: await newSession(rows[0].id), user: userOut(rows[0]) });
 }));
 
@@ -101,6 +112,21 @@ router.post("/login", tight, wrap(async (req, res) => {
 router.post("/logout", wrap(async (req, res) => {
   if (req.sessionHash) await pool.query("DELETE FROM oya_sessions WHERE token_hash=$1", [req.sessionHash]);
   res.json({ ok: true });
+}));
+
+router.post("/resend-verification", mailLimit, needUser, wrap(async (req, res) => {
+  if (req.user.verified) return res.json({ ok: true, already: true });
+  await sendVerification(req.user);
+  res.json({ ok: true });
+}));
+router.post("/verify", tight, needUser, wrap(async (req, res) => {
+  if (req.user.verified) return res.json({ user: userOut(req.user) });
+  const code = String(req.body.code || "").replace(/\s/g, ""), bad = fail(400, "That code is wrong or has expired. Ask for a new one.");
+  const u = req.user;
+  if (!u.verify_hash || !u.verify_expires || u.verify_expires < new Date() || u.verify_tries >= 5 || !/^\d{6}$/.test(code)) throw bad;
+  if (!crypto.timingSafeEqual(Buffer.from(sha(code + ":v:" + u.id)), Buffer.from(u.verify_hash))) { await pool.query("UPDATE oya_users SET verify_tries=verify_tries+1 WHERE id=$1", [u.id]); throw bad; }
+  const { rows } = await pool.query("UPDATE oya_users SET verified=true, verify_hash=NULL WHERE id=$1 RETURNING *", [u.id]);
+  res.json({ user: userOut(rows[0]) });
 }));
 
 router.get("/me", needUser, (req, res) => res.json({ user: userOut(req.user) }));
@@ -166,4 +192,4 @@ router.post("/delete-account", tight, needUser, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-module.exports = { router, attachUser, userKey, deviceKey };
+module.exports = { router, attachUser, userKey, deviceKey, isAdmin };

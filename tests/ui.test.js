@@ -9,10 +9,10 @@ const dev = "seed-device-0000000000abcdefghij";
 const call = async (path, body) => (await fetch(base + "/api" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Device": dev + (body.d || "") }, body: JSON.stringify(body) })).json();
 (async () => {
   const pool = new Pool({ connectionString: DB });
-  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "t", ADMIN_TOKEN: "x".repeat(20), PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
+  const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "t", ADMIN_TOKEN: "x".repeat(20), AUTH_LIMIT: "1000", MAIL_LIMIT: "1000", PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
   let serverLog = ""; srv.stdout.on("data", (d) => { serverLog += d; });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/api/health")).ok) break; } catch {} await new Promise((r) => setTimeout(r, 250)); }
-  await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets, oya_abuse, oya_notes, oya_trips RESTART IDENTITY CASCADE");
   const A = (await call("/stops", { name: "Test Stop Alpha", lat: 6.50, lng: 3.35, landmark: "by the test pharmacy" })).stop;
   const B = (await call("/stops", { name: "Test Stop Bravo", lat: 6.55, lng: 3.36 })).stop;
   const C = (await call("/stops", { name: "Test Stop Charlie", lat: 6.45, lng: 3.45 })).stop;
@@ -43,6 +43,13 @@ const call = async (path, body) => (await fetch(base + "/api" + path, { method: 
   await p.click("#swap");
   await p.click("[data-confirm]"); await p.waitForSelector(".toast");
   ok(true, "can confirm a ride");
+  // live delay note, saved route, time of day
+  await p.click("[data-delay]"); await p.click("[data-note][data-kind=traffic]"); await p.waitForSelector(".toast:has-text('3 hours')"); ok(true, "can report a delay");
+  await p.click("#saveroute"); ok(/Saved/.test(await p.textContent("#saveroute")), "can save a route");
+  await p.click("#whens [data-w=night]"); await p.waitForSelector(".opt:has-text('Heavy traffic')"); ok(true, "time of day chip re-runs the search and the delay note shows");
+  await p.click("#whens [data-w=now]");
+  await p.reload(); await p.waitForSelector("#saved [data-run]"); ok(true, "saved route appears on the home screen");
+  await p.click("#saved [data-run]"); await p.waitForSelector(".opt"); ok(true, "tapping a saved route finds it again");
   // My location as the starting point
   await p.reload(); await p.waitForSelector("#f input"); await p.click("#f input"); await p.waitForSelector("#f .sug [data-here]"); await p.click("#f .sug [data-here]");
   await p.fill("#t input", "bravo"); await p.waitForSelector("#t .sug .it[data-id]:has-text('Bravo')"); await p.click("#t .sug .it[data-id]:has-text('Bravo')"); await p.click("#go"); await p.waitForSelector(".opt");
@@ -86,12 +93,21 @@ const call = async (path, body) => (await fetch(base + "/api" + path, { method: 
   await p.click("[data-eye=pw]"); ok((await p.getAttribute("#pw", "type")) === "text", "show password works");
   await p.fill("#nm", "Tola Test"); await p.fill("#pw", "my long password 1"); await p.click("#asubmit");
   await p.waitForSelector("h1:has-text('Hi, Tola')"); ok(true, "sign up logs you in");
+  await p.waitForSelector("text=Confirm your email"); ok(true, "new account is asked to confirm its email");
+  await p.fill("#vc", "000000"); await p.click("#vf .btn.primary"); await p.waitForSelector("#verr:has-text('wrong')"); ok(true, "wrong confirmation code explained");
+  await p.fill("#vc", (serverLog.match(/confirmation code is (\d{6})/g) || []).pop().match(/\d{6}/)[0]); await p.click("#vf .btn.primary");
+  await p.waitForSelector("text=Confirm your email", { state: "detached" }); ok(true, "right code confirms the email");
   await p.reload(); await p.waitForSelector("h1:has-text('Hi, Tola')"); ok(true, "stays logged in after reload");
+  await p.click("#lang >> text=Pidgin"); await p.click("nav >> text=Go"); await p.waitForSelector("h1:has-text('Where you dey go')"); ok(true, "Pidgin switch works");
+  await p.click("nav >> text=Me"); await p.click("#lang >> text=English"); await p.waitForSelector("#lang button.on:has-text('English')");
+  const tk = (await (await fetch(base + "/api/trips", { method: "POST", headers: { "Content-Type": "application/json", "X-Device": dev }, body: JSON.stringify({ from: "Test Stop Alpha", to: "Test Stop Bravo", summary: "x" }) })).json()).token;
+  await p.goto(base + "/#/trip/" + tk); await p.waitForSelector("text=Waiting for the first location"); ok(true, "trip link page opens for a viewer");
+  await p.goto(base + "/#/me"); await p.waitForSelector("h1:has-text('Hi, Tola')");
   await p.click("#logout"); await p.waitForSelector("text=Keep your points safe"); ok(true, "log out");
   await p.goto(base + "/#/login"); await p.waitForSelector("#pw"); await p.fill("#em", "tester@example.com"); await p.fill("#pw", "wrong wrong wrong"); await p.click("#asubmit");
   await p.waitForSelector("#aerr:has-text('Wrong email or password')"); ok(true, "wrong password message");
-  await p.click("text=Forgot password?"); await p.waitForSelector("#em"); await p.fill("#em", "tester@example.com"); await p.click("#asubmit");
-  await p.waitForSelector("#cd"); ok(true, "forgot password asks for the emailed code");
+  await p.click("text=Forgot password?"); await p.waitForSelector("h1:has-text('Forgot your password')"); await p.fill("#em", "tester@example.com"); await p.click("#asubmit");
+  await p.waitForSelector("#cd",{timeout:8000}).catch(async e=>{console.log("DBG",await p.textContent("#aerr").catch(()=>"?"),p.url());throw e}); ok(true, "forgot password asks for the emailed code");
   const code = (serverLog.match(/reset code is (\d{6})/g) || []).pop().match(/\d{6}/)[0];
   await p.fill("#cd", code); await p.fill("#pw", "fresh new password 2"); await p.click("#asubmit");
   await p.waitForSelector("h1:has-text('Hi, Tola')"); ok(true, "reset with the code logs you in");

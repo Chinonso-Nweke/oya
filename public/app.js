@@ -41,11 +41,44 @@
   function toast(m) { document.querySelectorAll(".toast").forEach((x) => x.remove()); const t = document.createElement("div"); t.className = "toast"; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 2800); }
   const here = () => new Promise((res, rej) => { if (!navigator.geolocation) return rej(new Error("Your phone cannot share its location here.")); navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }), () => rej(new Error("Could not get your location. Allow location for Oya, or pick a stop by name.")), { enableHighAccuracy: true, timeout: 15000 }); });
 
+  // ---- language: English, Pidgin, Yoruba (key screens; AI translated, so tell us if a word is off) ----
+  const I18N = {
+    pcm: { nav_go: "Go", nav_add: "Put ride", nav_rec: "Record", nav_map: "Map", nav_me: "Me", plan_h1: "Where you dey go?", plan_sub: "Real danfo, BRT and keke routes, with fare wey people wey dey ride tell us.", from: "From", to: "Where you dey go", find: "Show me how to reach there", p_easiest: "Easiest", p_fastest: "Quickest", p_cheapest: "Cheapest", p_fewest: "Less change", w_now: "Now", w_peak: "Go-slow time", w_day: "Day", w_night: "Night", right: "Still correct", wrong: "No longer correct", share_route: "Share this route", share_trip: "Share my trip live", save_route: "Save this route", saved: "Your saved routes", delay: "Report delay", lang: "Language" },
+    yo: { nav_go: "Lọ", nav_add: "Fi kun", nav_rec: "Gba silẹ", nav_map: "Maapu", nav_me: "Èmi", plan_h1: "Ibo ni o nlọ?", plan_sub: "Awọn ọna danfo, BRT ati keke gidi, pẹlu owo ọkọ ti awọn ero sọ fun wa.", from: "Lati", to: "Si", find: "Fi bi mo ṣe le de ibẹ han mi", p_easiest: "Rọrun julọ", p_fastest: "Yara julọ", p_cheapest: "Olowo poku", p_fewest: "Iyipada kere", w_now: "Bayii", w_peak: "Go-slow", w_day: "Ọsan", w_night: "Alẹ́", right: "Ṣi tọ́", wrong: "Kò tọ́ mọ́", share_route: "Pin ọna yii", share_trip: "Pin irin-ajo mi", save_route: "Fi ọna yii pamọ", saved: "Awọn ọna ti o fipamọ", delay: "Sọ nipa idaduro", lang: "Èdè" },
+  };
+  const T = (k, en) => (I18N[ls.get("oya_lang", "en")] || {})[k] || en;
+  // Lagos time of day: rush hour = weekdays 6-10am and 4-8pm, night = 9pm-5am.
+  function periodNow() {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", hour: "numeric", hourCycle: "h23", weekday: "short" }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+    const h = Number(p.hour), wd = !/Sat|Sun/.test(p.weekday);
+    if (h >= 21 || h < 5) return "night";
+    if (wd && ((h >= 6 && h < 10) || (h >= 16 && h < 20))) return "peak";
+    return "day";
+  }
+  const PERIOD_NAME = { peak: "Rush hour", day: "Daytime", night: "Night" };
+  const ago = (iso) => { if (!iso) return ""; const d = Math.floor((Date.now() - new Date(iso + "T12:00:00Z")) / 86400000); return d <= 0 ? "today" : d === 1 ? "yesterday" : d + " days ago"; };
+  const PUBLIC = window.OYA_API ? "https://oya-umber.vercel.app" : location.origin;
+
+  // ---- sharing my trip: the phone sends its position every 20 seconds while this page is open ----
+  let activeTrip = null;
+  function stopTrip(quiet) { if (!activeTrip) return; const t = activeTrip; activeTrip = null; navigator.geolocation.clearWatch(t.watch); api(`/trips/${t.token}/end`, { method: "POST", body: {} }).catch(() => {}); if (!quiet) toast("Stopped sharing your trip"); const b = $("#tripbar"); if (b) b.remove(); }
+  function showTripBar() { if ($("#tripbar") || !activeTrip) return; const h = $("header"); h.insertAdjacentHTML("afterend", `<div id="tripbar" class="offline" style="background:var(--okbg);color:var(--ok)">📍 Sharing your trip live · <a href="#" id="tripstop" style="color:inherit;text-decoration:underline">Stop</a></div>`); $("#tripstop").onclick = (e) => { e.preventDefault(); stopTrip(); }; }
+  async function startTrip(from, to, summary) {
+    if (!navigator.geolocation) throw new Error("This phone cannot share its location here.");
+    stopTrip(true);
+    const { token } = await api("/trips", { method: "POST", body: { from, to, summary } });
+    let last = 0;
+    const watch = navigator.geolocation.watchPosition((p) => { if (Date.now() - last < 20000) return; last = Date.now(); api(`/trips/${token}/ping`, { method: "POST", body: { lat: p.coords.latitude, lng: p.coords.longitude } }).catch(() => {}); }, () => toast("Could not read your location. Check the location permission."), { enableHighAccuracy: true, maximumAge: 10000 });
+    activeTrip = { token, watch };
+    return `${PUBLIC}/#/trip/${token}`;
+  }
+
   function shell(view, body) {
-    const tabs = [["plan", "#/", "go", "Go"], ["add", "#/add", "add", "Add ride"], ["capture", "#/ride", "rec", "Record"], ["map", "#/map", "map", "Map"], ["me", "#/me", "me", "Me"]];
+    const tabs = [["plan", "#/", "go", T("nav_go", "Go")], ["add", "#/add", "add", T("nav_add", "Add ride")], ["capture", "#/ride", "rec", T("nav_rec", "Record")], ["map", "#/map", "map", T("nav_map", "Map")], ["me", "#/me", "me", T("nav_me", "Me")]];
     const dark = document.documentElement.dataset.resolved === "dark";
-    app.innerHTML = `<header><div class="logo"><img src="/icon.svg" width="30" height="30" alt="">Oya</div><button class="icon-btn" id="themeBtn" aria-label="Switch between light and dark">${svg(dark ? "sun" : "moon")}</button></header>${navigator.onLine === false ? `<div class="offline">You are offline. Searching needs a connection.</div>` : ""}${body}<nav class="tabs">${tabs.map(([v, h, i, t]) => `<a href="${h}" class="${view === v ? "on" : ""}">${svg(i)}${t}</a>`).join("")}</nav>`;
+    app.innerHTML = `<header><div class="logo"><img src="/icon.svg" width="30" height="30" alt="">Oya</div><button class="icon-btn" id="themeBtn" aria-label="Switch between light and dark">${svg(dark ? "sun" : "moon")}</button></header>${activeTrip ? `<div id="tripbar" class="offline" style="background:var(--okbg);color:var(--ok)">📍 Sharing your trip live · <a href="#" id="tripstop" style="color:inherit;text-decoration:underline">Stop</a></div>` : ""}${navigator.onLine === false ? `<div class="offline">You are offline. Searching needs a connection.</div>` : ""}${body}<nav class="tabs">${tabs.map(([v, h, i, t]) => `<a href="${h}" class="${view === v ? "on" : ""}">${svg(i)}${t}</a>`).join("")}</nav>`;
     $("#themeBtn").onclick = toggleTheme;
+    const ts = $("#tripstop"); if (ts) ts.onclick = (e) => { e.preventDefault(); stopTrip(); };
   }
 
   // ---- places you used before, and places you starred ----
@@ -104,34 +137,49 @@
   }
 
   // ---- PLAN A JOURNEY ----
+  let lastPlan = { fn: "", tn: "", from: null, to: null };
   function viewPlan() {
-    let from = null, to = null, pref = ls.get("oya_pref", "easiest");
-    shell("plan", `<h1>Where are you going?</h1><p class="muted" style="margin:0 0 10px">Real danfo, BRT and keke routes, with fares from people who ride them.</p>
+    let from = null, to = null, pref = ls.get("oya_pref", "easiest"), when = ls.get("oya_when", "now");
+    const saved = ls.get("oya_routes", []);
+    shell("plan", `<h1>${T("plan_h1", "Where are you going?")}</h1><p class="muted" style="margin:0 0 10px">${T("plan_sub", "Real danfo, BRT and keke routes, with fares from people who ride them.")}</p>
+      ${saved.length ? `<div class="small muted" style="margin:4px 0">${T("saved", "Your saved routes")}</div><div class="chips" id="saved">${saved.map((r, i) => `<button class="chip" data-run="${i}">⭐ ${esc(r.fn)} → ${esc(r.tn)}</button>`).join("")}</div>` : ""}
       <div class="card planner"><div id="f"></div><div id="t"></div><button class="icon-btn swap" id="swap" aria-label="Swap start and end">${svg("swap")}</button></div>
-      <div class="chips" id="prefs">${[["easiest", "Easiest"], ["fastest", "Fastest"], ["cheapest", "Affordable"], ["fewest", "Fewest changes"]].map(([v, l]) => `<button class="chip ${pref === v ? "on" : ""}" data-p="${v}">${l}</button>`).join("")}</div>
-      <button class="btn primary big" id="go">Show me how to get there</button><div id="out"></div><div id="stats" class="small muted" style="margin-top:18px;text-align:center"></div>`);
+      <div class="chips" id="prefs">${[["easiest", "Easiest"], ["fastest", "Fastest"], ["cheapest", "Affordable"], ["fewest", "Fewest changes"]].map(([v, l]) => `<button class="chip ${pref === v ? "on" : ""}" data-p="${v}">${T("p_" + v, l)}</button>`).join("")}</div>
+      <div class="chips" id="whens" aria-label="Time of day">${[["now", "Now (" + PERIOD_NAME[periodNow()].toLowerCase() + ")"], ["peak", "Rush hour"], ["day", "Daytime"], ["night", "Night"]].map(([v, l]) => `<button class="chip ${when === v ? "on" : ""}" data-w="${v}">${v === "now" ? T("w_now", "Now") + " (" + PERIOD_NAME[periodNow()].toLowerCase() + ")" : T("w_" + v, l)}</button>`).join("")}</div>
+      <button class="btn primary big" id="go">${T("find", "Show me how to get there")}</button><div id="out"></div><div id="stats" class="small muted" style="margin-top:18px;text-align:center"></div>`);
     api("/stats").then((s) => { $("#stats").textContent = s.rides ? `${s.rides} rides and ${s.stops} stops added by ${s.contributors} commuters. ${s.verified} verified.` : "No routes yet. Be the first to add one."; }).catch(() => {});
-    const pf = stopPicker($("#f"), { label: "From", onPick: (v) => (from = v) });
-    const pt = stopPicker($("#t"), { label: "To", onPick: (v) => (to = v), allowHere: false });
+    const pf = stopPicker($("#f"), { label: T("from", "From"), onPick: (v) => (from = v) });
+    const pt = stopPicker($("#t"), { label: T("to", "To"), onPick: (v) => (to = v), allowHere: false });
+    const textOf = (id) => $("input", $(id)).value;
     $("#swap").onclick = () => {
       const f = pf.get(), t = pt.get();
       if (f && !f.stopId) return toast("My location can only be the starting point.");
-      const nameOf = (picker, v) => (v ? ($("input", picker === pf ? $("#f") : $("#t")).value) : "");
-      const fn = nameOf(pf, f), tn = nameOf(pt, t);
+      const fn = textOf("#f"), tn = textOf("#t");
       if (t) pf.set(t, tn); else { $("input", $("#f")).value = ""; pf.set(null, ""); }
       if (f) pt.set(f, fn); else { $("input", $("#t")).value = ""; pt.set(null, ""); }
     };
     $("#prefs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; pref = b.dataset.p; ls.set("oya_pref", pref); document.querySelectorAll("#prefs .chip").forEach((c) => c.classList.toggle("on", c === b)); };
-    $("#go").onclick = async () => {
+    $("#whens").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; when = b.dataset.w; ls.set("oya_when", when); document.querySelectorAll("#whens .chip").forEach((c) => c.classList.toggle("on", c === b)); if ($("#out .opt")) $("#go").click(); };
+    const run = async () => {
       const f = pf.get(), t = pt.get();
       if (!f || !t) return toast("Choose where you are and where you are going from the list.");
-      const q = new URLSearchParams({ pref });
+      const q = new URLSearchParams({ pref }); if (when !== "now") q.set("when", when);
       if (f.stopId) q.set("fromStop", f.stopId); else { q.set("fromlat", f.lat); q.set("fromlng", f.lng); }
       if (t.stopId) q.set("toStop", t.stopId); else { q.set("tolat", t.lat); q.set("tolng", t.lng); }
+      lastPlan = { fn: textOf("#f"), tn: textOf("#t"), from: f, to: t };
       const out = $("#out"); out.innerHTML = `<div class="sk"></div><div class="sk"></div>`;
       document.activeElement && document.activeElement.blur();
-      try { const r = await api("/journey?" + q); out.innerHTML = renderOptions(r); bindOptions(out, r); out.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { out.innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
+      try {
+        const r = await api("/journey?" + q); r.period = r.period || periodNow();
+        const isSaved = ls.get("oya_routes", []).some((x) => x.fn === lastPlan.fn && x.tn === lastPlan.tn);
+        out.innerHTML = `<p class="small muted" style="margin:10px 0 0">Fares and times for ${esc((PERIOD_NAME[r.period] || "").toLowerCase())}.</p>` + renderOptions(r) + (r.options.length ? `<div class="row"><button class="btn small" id="saveroute" ${isSaved ? "disabled" : ""}>${isSaved ? "⭐ Saved" : "☆ " + T("save_route", "Save this route")}</button></div>` : "");
+        bindOptions(out, r);
+        const sr = $("#saveroute"); if (sr) sr.onclick = () => { const a = ls.get("oya_routes", []); a.unshift({ fn: lastPlan.fn, tn: lastPlan.tn, from: lastPlan.from, to: lastPlan.to }); ls.set("oya_routes", a.slice(0, 12)); sr.disabled = true; sr.textContent = "⭐ Saved"; toast("Saved. Find it at the top of this screen."); };
+        out.scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (e) { out.innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
     };
+    $("#go").onclick = run;
+    const sv = $("#saved"); if (sv) sv.onclick = (e) => { const b = e.target.closest("[data-run]"); if (!b) return; const r = saved[Number(b.dataset.run)]; pf.set(r.from, r.fn); pt.set(r.to, r.tn); run(); };
   }
   const arrive = (min) => new Date(Date.now() + min * 60000).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" });
   const trustBadge = (s) => s.status === "verified" ? `<span class="badge verified">✓ Verified</span>` : `<span class="badge community">Reported by commuters</span>`;
@@ -139,14 +187,18 @@
     if (!r.options.length) return `<div class="card"><h3>No route yet</h3><p class="muted">${r.reason === "no-stop-near-start" ? "There is no stop near where you are yet." : r.reason === "no-stop-near-end" ? "There is no stop near your destination yet." : "Nobody has added a ride that connects these two places."} You can fix that: ride it once and add it, and the next person gets directions.</p><a class="btn primary" href="#/add">Add a ride</a></div>`;
     return r.options.map((o, i) => `<div class="card opt"><div class="top"><div><div class="big">${o.minutes} min</div><div class="small muted">${o.changes === 0 ? "No changes" : o.changes + " change" + (o.changes > 1 ? "s" : "")} · ${o.walkMinutes} min walking</div><div class="eta">Leave now, arrive about ${arrive(o.minutes)}</div></div><div class="fare">${o.fare != null ? "≈ " + naira(o.fare) : "fare not reported"}</div></div>
       <div style="margin:6px 0">${o.tags.map((t) => `<span class="badge">${esc(t)}</span>`).join("")}${o.weakest ? `<span class="badge community">Some rides not yet verified</span>` : `<span class="badge verified">All rides verified</span>`}</div>
-      <ol class="steps">${o.steps.map(renderStep).join("")}</ol><div class="row"><button class="btn small" data-share="${i}">${svg("share").replace("<svg", '<svg width="16" height="16"')} Share this route</button></div></div>`).join("") + `<p class="small muted">Fares are what commuters last reported. They can change, so keep a little extra.</p>`;
+      <ol class="steps">${o.steps.map(renderStep).join("")}</ol><div class="row"><button class="btn small" data-share="${i}">${svg("share").replace("<svg", '<svg width="16" height="16"')} ${T("share_route", "Share this route")}</button><button class="btn small" data-trip="${i}">📍 ${T("share_trip", "Share my trip live")}</button></div></div>`).join("") + `<p class="small muted">Fares are what commuters last reported. They can change, so keep a little extra.</p>`;
   }
   function renderStep(s) {
     if (s.kind === "walk") { const n = s.toStopInfo; return `<li><span class="ic">🚶</span>${s.final ? `Walk about ${s.minutes} min to your destination.` : `Walk about ${s.minutes} min (${s.meters} m) to <b>${esc(n ? n.name : "the next stop")}</b>${n && n.landmark ? `, ${esc(n.landmark)}` : ""}.`}</li>`; }
     const m = MODES[s.mode] || ["Ride", "🚌"], b = s.boardInfo || {}, a = s.alightInfo || {};
+    const NOTE = { traffic: "Heavy traffic", queue: "Long queue", not_running: "Not running", closed: "Road closed" };
+    const notes = (s.notes || []).map((n) => `<span class="badge stale">⚠ ${NOTE[n.kind]} · ${n.people} ${n.people > 1 ? "riders" : "rider"} · ${n.minutesAgo < 2 ? "just now" : n.minutesAgo < 90 ? n.minutesAgo + " min ago" : Math.round(n.minutesAgo / 60) + " h ago"}</span>`).join("");
+    const lid = s.legIds[0];
     return `<li><span class="ic">${m[1]}</span><b>${esc(m[0])}${s.vehicle ? ` going to ${esc(s.vehicle)}` : ""}</b><br>Board at <b>${esc(b.name)}</b>${b.landmark ? ` (${esc(b.landmark)})` : ""}.<br>Get off at <b>${esc(a.name)}</b>${a.landmark ? ` (${esc(a.landmark)})` : ""}.
-      <div class="small muted">${s.minutes} min · ${s.fare != null ? naira(s.fare) : "fare not reported"} ${trustBadge(s)}${s.stale ? `<span class="badge stale">Not confirmed for 3+ months</span>` : ""}${s.lastVerified ? ` · last confirmed ${esc(s.lastVerified)}` : ""}</div>
-      <div class="row">${s.legIds.map((id) => `<button class="btn small" data-confirm="${id}">👍 Still right</button><button class="btn small" data-flag="${id}">👎 Wrong now</button>`).join("")}</div></li>`;
+      <div class="small muted">${s.minutes} min · ${s.fare != null ? naira(s.fare) : "fare not reported"} ${trustBadge(s)}${s.stale ? `<span class="badge stale">Not confirmed for 3+ months</span>` : ""}${s.lastVerified ? ` · confirmed ${esc(ago(s.lastVerified))}` : ""}</div>${notes ? `<div style="margin-top:4px">${notes}</div>` : ""}
+      <div class="row">${s.legIds.map((id) => `<button class="btn small" data-confirm="${id}">👍 ${T("right", "Still right")}</button><button class="btn small" data-flag="${id}">👎 ${T("wrong", "Wrong now")}</button>`).join("")}<button class="btn small" data-delay="${lid}">⚠ ${T("delay", "Report a delay")}</button></div>
+      <div class="chips" id="delay-${lid}" hidden>${Object.entries(NOTE).map(([k, v]) => `<button class="chip" data-note="${lid}" data-kind="${k}">${v}</button>`).join("")}<button class="chip" data-report="${lid}">🚩 Report this ride as fake</button></div></li>`;
   }
   function shareText(o) {
     const lines = o.steps.map((s) => s.kind === "walk" ? (s.final ? `Walk ${s.minutes} min to your destination.` : `Walk ${s.minutes} min to ${(s.toStopInfo || {}).name || "the next stop"}.`) : `${(MODES[s.mode] || ["Ride"])[0]}${s.vehicle ? " going to " + s.vehicle : ""}: board at ${(s.boardInfo || {}).name}, get off at ${(s.alightInfo || {}).name}${s.fare != null ? " (" + naira(s.fare) + ")" : ""}.`);
@@ -156,9 +208,26 @@
     root.onclick = async (e) => {
       const sh = e.target.closest("[data-share]");
       if (sh) { const text = shareText(data.options[Number(sh.dataset.share)]); try { if (navigator.share) await navigator.share({ title: "Oya route", text }); else { await navigator.clipboard.writeText(text); toast("Copied. Paste it in WhatsApp."); } } catch {} return; }
+      const tr = e.target.closest("[data-trip]");
+      if (tr) {
+        try {
+          const o = data.options[Number(tr.dataset.trip)];
+          if (!confirm("Share your live location with anyone who gets the link? It stops after 6 hours, or when you tap Stop. Keep Oya open while travelling.")) return;
+          const url = await startTrip(lastPlan.fn || "Start", lastPlan.tn || "Destination", `${o.minutes} min` + (o.fare != null ? `, about ${naira(o.fare)}` : ""));
+          const text = `Follow my trip live on Oya: ${lastPlan.fn} to ${lastPlan.tn}.`;
+          try { if (navigator.share) await navigator.share({ title: "My trip", text, url }); else { await navigator.clipboard.writeText(text + " " + url); toast("Link copied. Paste it in WhatsApp."); } } catch { toast("Link ready: sharing is on. Tap the green bar to stop."); }
+          showTripBar();
+        } catch (er) { toast(er.message); }
+        return;
+      }
+      const dl = e.target.closest("[data-delay]"); if (dl) { const box = document.getElementById("delay-" + dl.dataset.delay); box.hidden = !box.hidden; return; }
+      const nt = e.target.closest("[data-note]");
+      if (nt) { try { await api(`/legs/${nt.dataset.note}/note`, { method: "POST", body: { kind: nt.dataset.kind } }); toast("Thanks. Other riders will see this for 3 hours."); document.getElementById("delay-" + nt.dataset.note).hidden = true; } catch (er) { toast(er.message); } return; }
+      const rp = e.target.closest("[data-report]");
+      if (rp) { try { await api("/report", { method: "POST", body: { target: "leg", id: Number(rp.dataset.report) } }); toast("Reported. Thank you. We will look at it."); } catch (er) { toast(er.message); } return; }
       const c = e.target.closest("[data-confirm]"), f = e.target.closest("[data-flag]"); if (!c && !f) return;
       try {
-        if (c) { const fare = prompt("Did you pay a different fare? Type it, or leave empty if it is still the same.", ""); const body = {}; if (fare && Number(fare) >= 0) body.fare = Number(fare); await api(`/legs/${c.dataset.confirm}/confirm`, { method: "POST", body }); toast("Thanks. You helped keep this right."); }
+        if (c) { const fare = prompt("Did you pay a different fare? Type it, or leave empty if it is still the same.", ""); const body = { period: periodNow() }; if (fare && Number(fare) >= 0) body.fare = Number(fare); await api(`/legs/${c.dataset.confirm}/confirm`, { method: "POST", body }); toast("Thanks. You helped keep this right."); }
         else { const note = prompt("What is wrong? (for example: fare is now 500, or the bus no longer goes there)", ""); await api(`/legs/${f.dataset.flag}/flag`, { method: "POST", body: { note: note || "" } }); toast("Thanks. We will check this ride."); }
       } catch (er) { toast(er.message); }
     };
@@ -172,6 +241,7 @@
       <div class="card"><div id="a"></div><div class="row"><button class="btn small" id="newA">+ New stop</button></div><div id="na"></div></div>
       <div class="card"><label class="f">How did you travel?</label><div class="chips" id="modes">${Object.entries(MODES).map(([k, [n, i]]) => `<button class="chip ${k === mode ? "on" : ""}" data-m="${k}">${i} ${n}</button>`).join("")}</div>
       <label class="f">Destination written on the vehicle, or its line name (for example Oshodi, or Ikorodu line)</label><input id="veh" maxlength="50" placeholder="Where the vehicle says it is going" value="${esc(prefill.vehicle || "")}">
+      <label class="f">When did you ride?</label><div class="seg" id="period">${[["peak", "Rush hour"], ["day", "Daytime"], ["night", "Night"]].map(([v, l]) => `<button type="button" data-v="${v}" class="${v === periodNow() ? "on" : ""}">${l}</button>`).join("")}</div>
       <label class="f">What did you pay? (₦)</label><input id="fare" inputmode="numeric" placeholder="300" value="${prefill.fare ?? ""}">
       <label class="f">About how many minutes did it take?</label><input id="min" inputmode="numeric" placeholder="30" value="${prefill.minutes ?? ""}"></div>
       <button class="btn primary big" id="save">Save ride</button>`);
@@ -186,10 +256,12 @@
       $("#nmap").onclick = () => pickOnMap(host, make);
     };
     $("#newB").onclick = newStop("#nb", pb, (v) => (board = v)); $("#newA").onclick = newStop("#na", pa, (v) => (alight = v));
+    let period = periodNow();
+    $("#period").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; period = b.dataset.v; document.querySelectorAll("#period button").forEach((x) => x.classList.toggle("on", x === b)); };
     $("#modes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; mode = b.dataset.m; document.querySelectorAll("#modes .chip").forEach((c) => c.classList.toggle("on", c === b)); };
     $("#save").onclick = async () => {
       if (!board || !alight) return toast("Choose both stops from the list, or add a new stop.");
-      try { const r = await api("/legs", { method: "POST", body: { from: board.stopId, to: alight.stopId, mode, vehicle: $("#veh").value, fare: $("#fare").value, minutes: $("#min").value } }); toast(r.created ? "Ride added. Thank you!" : "That ride was already there. You confirmed it."); location.hash = "#/"; } catch (e) { toast(e.message); }
+      try { const r = await api("/legs", { method: "POST", body: { from: board.stopId, to: alight.stopId, mode, vehicle: $("#veh").value, fare: $("#fare").value, minutes: $("#min").value, period } }); toast(r.created ? "Ride added. Thank you!" : "That ride was already there. You confirmed it."); location.hash = "#/"; } catch (e) { toast(e.message); }
     };
   }
 
@@ -242,9 +314,43 @@
     try {
       const [m, { stops }, { legs }] = await Promise.all([makeMap($("#m")), api("/stops"), api("/legs")]);
       const byId = new Map(stops.map((s) => [s.id, s]));
-      m.on("load", () => stops.forEach((s) => { const el = document.createElement("div"); el.textContent = "📍"; el.style.cssText = "font-size:24px;cursor:pointer"; el.onclick = () => { const out = legs.filter((l) => l.from === s.id); $("#info").innerHTML = `<div class="card"><h3>${esc(s.name)}</h3><div class="small muted">${esc([s.area, s.landmark].filter(Boolean).join(" · "))}</div>${out.length ? out.map((l) => `<p>${(MODES[l.mode] || ["", ""])[1]} to <b>${esc((byId.get(l.to) || {}).name)}</b>${l.vehicle ? ` (${esc(l.vehicle)})` : ""}: ${l.fare != null ? naira(l.fare) : "fare not reported"}, ${l.minutes} min ${trustBadge(l)}</p>`).join("") : `<p class="muted">No rides added from here yet.</p>`}</div>`; }; new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([s.lng, s.lat]).addTo(m); }));
+      m.on("load", () => stops.forEach((s) => { const el = document.createElement("div"); el.textContent = "📍"; el.style.cssText = "font-size:24px;cursor:pointer"; el.onclick = () => { const out = legs.filter((l) => l.from === s.id); $("#info").innerHTML = `<div class="card"><h3>${esc(s.name)}</h3><div class="small muted">${esc([s.area, s.landmark].filter(Boolean).join(" · "))}</div><p style="margin:6px 0"><a href="#" data-reportstop="${s.id}" class="small">🚩 Report this stop</a></p>${out.length ? out.map((l) => `<p>${(MODES[l.mode] || ["", ""])[1]} to <b>${esc((byId.get(l.to) || {}).name)}</b>${l.vehicle ? ` (${esc(l.vehicle)})` : ""}: ${l.fare != null ? naira(l.fare) : "fare not reported"}, ${l.minutes} min ${trustBadge(l)}</p>`).join("") : `<p class="muted">No rides added from here yet.</p>`}</div>`; }; new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([s.lng, s.lat]).addTo(m); }));
+      $("#info").onclick = async (e) => { const r = e.target.closest("[data-reportstop]"); if (!r) return; e.preventDefault(); try { await api("/report", { method: "POST", body: { target: "stop", id: Number(r.dataset.reportstop) } }); toast("Reported. Thank you."); } catch (er) { toast(er.message); } };
       if (!stops.length) $("#info").innerHTML = `<div class="empty">No stops yet. Add a ride and its stops will show up here.</div>`;
     } catch (e) { const el = $("#m"); if (el) el.outerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
+  }
+
+
+  // ---- FOLLOW SOMEONE'S TRIP (opened from a shared link) ----
+  let followTimer = null;
+  async function viewTrip(token) {
+    shell("plan", `<h1>Following a trip</h1><div class="card" id="tinfo">Loading…</div><div class="map" id="m"></div><p class="small muted">The map updates about every 20 seconds while they have Oya open. Their location is only shared for this trip.</p>`);
+    let map, marker;
+    try { map = await makeMap($("#m")); } catch {}
+    const tick = async () => {
+      if (!location.hash.startsWith("#/trip/")) { clearInterval(followTimer); return; }
+      try {
+        const t = await api("/trips/" + encodeURIComponent(token));
+        const status = t.over ? "This trip has ended." : t.lat == null ? "Waiting for the first location…" : (t.updatedSecondsAgo < 90 ? "Live now" : "Last seen " + Math.round(t.updatedSecondsAgo / 60) + " min ago");
+        $("#tinfo").innerHTML = `<h3 style="margin:0 0 4px">${esc(t.from)} → ${esc(t.to)}</h3><div class="muted small">${esc(t.summary)}</div><div style="margin-top:8px;font-weight:700;color:${t.over ? "var(--muted)" : "var(--ok)"}">${status}</div>`;
+        if (map && t.lat != null) { if (!marker) { const el = document.createElement("div"); el.textContent = "📍"; el.style.fontSize = "30px"; marker = new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([t.lng, t.lat]).addTo(map); map.jumpTo({ center: [t.lng, t.lat], zoom: 14 }); } else { marker.setLngLat([t.lng, t.lat]); map.easeTo({ center: [t.lng, t.lat] }); } }
+        else if (marker && t.over) { marker.remove(); marker = null; }
+      } catch (e) { const i = $("#tinfo"); if (i) i.textContent = e.message; clearInterval(followTimer); }
+    };
+    clearInterval(followTimer); await tick(); followTimer = setInterval(tick, 15000);
+  }
+
+  // ---- ADMIN: things people reported ----
+  async function viewAdmin() {
+    shell("me", `<h1>Reported items</h1><div id="rep"><div class="sk"></div></div>`);
+    const load = async () => {
+      try {
+        const { reports } = await api("/admin/reports");
+        $("#rep").innerHTML = reports.length ? reports.map((r) => `<div class="card"><h3>${r.target === "stop" ? "📍" : "🚌"} ${esc(r.title)}</h3><div class="small muted">${esc(r.detail || "")}</div><div class="small">${r.people} ${r.people > 1 ? "people" : "person"} reported it${r.reasons.length ? ": " + esc(r.reasons.join("; ")) : ""}. ${r.hidden ? "<b>Currently hidden.</b>" : "Currently visible."}</div><div class="row"><button class="btn small" data-a="hide" data-t="${r.target}" data-id="${r.target_id}">Hide it</button><button class="btn small" data-a="restore" data-t="${r.target}" data-id="${r.target_id}">Show it again</button></div></div>`).join("") : `<div class="empty">Nothing reported. 🎉</div>`;
+      } catch (e) { $("#rep").innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
+    };
+    $("#rep").onclick = async (e) => { const b = e.target.closest("[data-a]"); if (!b) return; try { await api("/admin/reports/resolve", { method: "POST", body: { target: b.dataset.t, id: Number(b.dataset.id), action: b.dataset.a } }); toast(b.dataset.a === "hide" ? "Hidden" : "Visible again"); load(); } catch (er) { toast(er.message); } };
+    load();
   }
 
   // ---- ME ----
@@ -296,11 +402,15 @@
 
   async function viewMe() {
     const pref = themePref(), saved = favs.get();
-    const user = session.user;
+    const user = session.user, routes = ls.get("oya_routes", []);
+    if (user && !viewMe.refreshing) { viewMe.refreshing = true; api("/auth/me").then((r) => { const old = session.user; session.set(session.token, r.user); if (!old || old.verified !== r.user.verified || old.admin !== r.user.admin) viewMe(); }).catch(() => {}).finally(() => (viewMe.refreshing = false)); }
+    const confirmCard = user && !user.verified ? `<div class="card warn"><h3 style="margin-bottom:4px">Confirm your email</h3><p class="small" style="margin:0 0 8px">We sent a 6-digit code to <b>${esc(user.email)}</b>. Enter it to confirm this is your address.</p><form id="vf"><input id="vc" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><div id="verr" class="small" style="color:var(--bad);min-height:18px"></div><div class="row" style="margin-top:0"><button class="btn primary">Confirm</button><button type="button" class="btn" id="vresend">Send a new code</button></div></form></div>` : "";
     const acct = user ? `<h2>Account</h2><div class="card"><div style="font-weight:700;font-size:18px">${esc(user.name || "Your account")}</div><div class="muted">${esc(user.email)}</div><div class="row"><button class="btn small" id="chname">Change name</button><button class="btn small" id="chpw">Change password</button><button class="btn small" id="logout">Log out</button></div><div id="acctform"></div><p class="small muted" style="margin:14px 0 0"><a href="#" id="delacct" style="color:var(--bad)">Delete my account</a></p></div>`
       : `<div class="card"><h3 style="margin-bottom:4px">Keep your points safe</h3><p class="muted small" style="margin:0 0 12px">Make a free account to keep your points, badges and saved routes on any phone. Everything you added so far comes with you.</p><div class="row" style="margin:0"><a class="btn primary" href="#/signup">Create account</a><a class="btn" href="#/login">Log in</a></div></div>`;
-    shell("me", `<h1>${user ? "Hi" + (user.name ? ", " + esc(user.name.split(" ")[0]) : "") : "You"}</h1>${acct}<div id="me" class="card">Loading…</div>
+    shell("me", `<h1>${user ? "Hi" + (user.name ? ", " + esc(user.name.split(" ")[0]) : "") : "You"}</h1>${confirmCard}${acct}${user && user.admin ? `<a class="btn" href="#/admin" style="margin:8px 0">🛡 Reported items</a>` : ""}<div id="me" class="card">Loading…</div>
       <h2>Appearance</h2><div class="card"><div class="seg" id="theme">${[["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button data-t="${v}" class="${pref === v ? "on" : ""}">${l}</button>`).join("")}</div><p class="small muted" style="margin:8px 0 0">Automatic follows your phone.</p></div>
+      <h2>${T("lang", "Language")}</h2><div class="card"><div class="seg" id="lang">${[["en", "English"], ["pcm", "Pidgin"], ["yo", "Yorùbá"]].map(([v, l]) => `<button data-l="${v}" class="${ls.get("oya_lang", "en") === v ? "on" : ""}">${l}</button>`).join("")}</div><p class="small muted" style="margin:8px 0 0">Pidgin and Yorùbá cover the main screens. They were translated by AI, so tell us if a word is wrong.</p></div>
+      ${routes.length ? `<h2>${T("saved", "Saved routes")}</h2><div class="card" id="routes">${routes.map((r, i) => `<div class="row" style="align-items:center;justify-content:space-between;margin:0 0 8px"><span>⭐ <b>${esc(r.fn)}</b> → <b>${esc(r.tn)}</b></span><button class="btn small" data-delroute="${i}">Remove</button></div>`).join("")}</div>` : ""}
       <h2>Saved places</h2><div class="card" id="favs">${saved.length ? saved.map((x) => `<div class="row" style="align-items:center;justify-content:space-between;margin:0 0 8px"><span><b>${esc(x.name)}</b><br><small class="muted">${esc([x.area, x.landmark].filter(Boolean).join(" · "))}</small></span><button class="btn small" data-unfav="${x.id}">Remove</button></div>`).join("") : `<p class="muted small" style="margin:0">Tap the ☆ next to a stop when you search to save it here, for example Home or Work.</p>`}</div>
       <h2>How we keep it right</h2><div class="card"><p><span class="badge community">Reported by commuters</span> One person said it. Useful, but not checked.</p><p><span class="badge verified">✓ Verified</span> Three different people confirmed the ride.</p><p><span class="badge stale">Not confirmed for 3+ months</span> Fares change, so old reports get a warning.</p><p class="small muted">If two or more people say a ride is wrong, it stops being suggested until someone confirms it again. Only fares and routes are collected. Your account is a random code on this phone, not your name.</p></div>
       <h2>Points</h2><div class="card small muted">New ride 10 · new stop 5 · confirming a ride 3 · flagging a problem 1. Badges: Newcomer, Regular (30), Route Master (80), Lagos Navigator (200).</div>`);
@@ -312,12 +422,18 @@
       $("#delacct").onclick = (e) => { e.preventDefault(); form(`<p class="small">This removes your login and cannot be undone. Routes you added stay for other commuters, but are no longer linked to you.</p>` + pwField("dp", "Type your password to confirm", "current-password"), async () => { await api("/auth/delete-account", { method: "POST", body: { password: $("#dp").value } }); session.clear(); toast("Account deleted"); viewMe(); }); };
       document.querySelectorAll("[data-eye]").forEach((b) => (b.onclick = () => { const i = $("#" + b.dataset.eye); const show = i.type === "password"; i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show"; }));
     }
+    $("#lang").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; ls.set("oya_lang", b.dataset.l); viewMe(); };
+    const rt = $("#routes"); if (rt) rt.onclick = (e) => { const b = e.target.closest("[data-delroute]"); if (!b) return; const a = ls.get("oya_routes", []); a.splice(Number(b.dataset.delroute), 1); ls.set("oya_routes", a); viewMe(); };
+    const vf = $("#vf"); if (vf) {
+      vf.onsubmit = async (e) => { e.preventDefault(); try { const r = await api("/auth/verify", { method: "POST", body: { code: $("#vc").value } }); session.set(session.token, r.user); toast("Email confirmed"); viewMe(); } catch (x) { $("#verr").textContent = x.message; } };
+      $("#vresend").onclick = async () => { try { await api("/auth/resend-verification", { method: "POST", body: {} }); toast("New code sent. Check your email."); } catch (x) { $("#verr").textContent = x.message; } };
+    }
     $("#theme").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; ls.set("oya_theme", b.dataset.t); applyTheme(); document.querySelectorAll("#theme button").forEach((x) => x.classList.toggle("on", x === b)); const t = $("#themeBtn"); if (t) t.innerHTML = svg(document.documentElement.dataset.resolved === "dark" ? "sun" : "moon"); };
     $("#favs").onclick = (e) => { const b = e.target.closest("[data-unfav]"); if (!b) return; ls.set("oya_favs", favs.get().filter((x) => String(x.id) !== b.dataset.unfav)); viewMe(); };
     try { const m = await api("/me"); $("#me").innerHTML = `<div style="font-size:30px;font-weight:800">${m.points} points</div><div class="badge verified">${esc(m.badge)}</div><p class="muted" style="margin:6px 0 0">${m.rides} rides added · ${m.confirmations} confirmations · ${m.stops} stops added</p>`; } catch (e) { $("#me").textContent = e.message; }
   }
 
-  function route() { const h = location.hash || "#/"; ({ "#/add": viewAdd, "#/ride": viewCapture, "#/map": viewMap, "#/me": viewMe, "#/login": viewLogin, "#/signup": viewSignup, "#/forgot": viewForgot }[h] || viewPlan)(); window.scrollTo(0, 0); }
+  function route() { const h = location.hash || "#/"; if (h.startsWith("#/trip/")) { viewTrip(h.slice(7)); window.scrollTo(0, 0); return; } ({ "#/add": viewAdd, "#/ride": viewCapture, "#/map": viewMap, "#/me": viewMe, "#/login": viewLogin, "#/signup": viewSignup, "#/forgot": viewForgot, "#/admin": viewAdmin }[h] || viewPlan)(); window.scrollTo(0, 0); }
   window.addEventListener("hashchange", route);
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   route();
