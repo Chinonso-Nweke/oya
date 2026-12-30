@@ -5,6 +5,7 @@ Find your way around Lagos by danfo, BRT, keke, okada, train and ferry. Routes, 
 - `src/routing.js`: journey finder (easiest, fastest, affordable, fewest changes).
 - `src/trust.js`: community, verified and disputed logic. Three different people verify a ride. Two or more flags and it is no longer suggested.
 - `src/api.js`: stops, rides, confirm and flag, journeys, contributor points, admin bulk import.
+- Places near a stop: people add small businesses (food, pharmacy, market, shop, salon, repair, POS) next to a stop and rate them 1 to 5. One rating per person, the person who added a place cannot rate it, an average shows from 3 people, and 3 different reports hide a place until an admin looks.
 - `public/`: the web app (plain JavaScript, OpenStreetMap through MapLibre, no Google key needed).
 
 ## Run it

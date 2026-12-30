@@ -97,6 +97,27 @@ async function init() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       expires_at TIMESTAMPTZ NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS oya_places (
+      id SERIAL PRIMARY KEY,
+      stop_id INT NOT NULL REFERENCES oya_stops(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('food','pharmacy','market','shop','salon','repair','money','other')),
+      note TEXT NOT NULL DEFAULT '',
+      device TEXT NOT NULL,
+      hidden BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS oya_places_unique ON oya_places (stop_id, lower(name));
+    CREATE TABLE IF NOT EXISTS oya_place_ratings (
+      place_id INT NOT NULL REFERENCES oya_places(id) ON DELETE CASCADE,
+      device TEXT NOT NULL,
+      stars INT NOT NULL CHECK (stars BETWEEN 1 AND 5),
+      comment TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (place_id, device)
+    );
+    ALTER TABLE oya_abuse DROP CONSTRAINT IF EXISTS oya_abuse_target_check;
+    ALTER TABLE oya_abuse ADD CONSTRAINT oya_abuse_target_check CHECK (target IN ('stop','leg','place'));
     CREATE TABLE IF NOT EXISTS oya_resets (
       id SERIAL PRIMARY KEY,
       user_id INT NOT NULL REFERENCES oya_users(id) ON DELETE CASCADE,

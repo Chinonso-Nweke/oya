@@ -15,7 +15,7 @@ async function call(method, path, device, body, extra = {}) {
   const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "test-salt", ADMIN_TOKEN: "test-admin-token-1234567", AUTH_LIMIT: "1000", MAIL_LIMIT: "1000", ADMIN_EMAILS: "boss@example.com", PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
   let serverLog = ""; srv.stdout.on("data", (d) => { serverLog += d; process.stdout.write(d); });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/health")).ok) break; } catch {} await new Promise((r) => setTimeout(r, 250)); }
-  try { await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets, oya_abuse, oya_notes, oya_trips RESTART IDENTITY CASCADE"); } catch {}
+  try { await pool.query("TRUNCATE oya_places, oya_place_ratings, oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets, oya_abuse, oya_notes, oya_trips RESTART IDENTITY CASCADE"); } catch {}
   ok((await call("GET", "/health")).j.ok, "health");
   let r = await call("POST", "/stops", null, { name: "Yaba Bus Stop", lat: 6.5095, lng: 3.3711 });
   ok(r.s === 400, "adding a stop without a device id is refused");
@@ -203,6 +203,28 @@ async function call(method, path, device, body, extra = {}) {
   await call("POST", `/trips/${tk}/end`, dev(40), {});
   r = await call("GET", "/trips/" + tk); ok(r.j.over === true && r.j.lat === null, "ending the trip removes the location");
   r = await call("GET", "/trips/not-a-token"); ok(r.s === 404, "bad link gives 404");
+
+  // places near a stop
+  const ps = await mk("Place Test Stop", 6.52, 3.37, 50);
+  r = await call("POST", "/places", null, { stop: ps.id, name: "Mama Put", category: "food" }); ok(r.s === 400, "adding a place needs a device id");
+  r = await call("POST", "/places", dev(50), { stop: ps.id, name: "ab", category: "food" }); ok(r.s === 400, "short place name refused");
+  r = await call("POST", "/places", dev(50), { stop: 999999, name: "Mama Put", category: "food" }); ok(r.s === 404, "unknown stop refused");
+  r = await call("POST", "/places", dev(50), { stop: ps.id, name: "mama put kitchen", category: "food", note: "Rice and stew" }); ok(r.s === 201, "place created");
+  const pid = r.j.id;
+  r = await call("POST", "/places", dev(51), { stop: ps.id, name: "Mama Put Kitchen", category: "food" }); ok(r.j.existing === true && r.j.id === pid, "same name at the same stop is not duplicated");
+  r = await call("POST", `/places/${pid}/rate`, dev(50), { stars: 5 }); ok(r.s === 400, "the person who added a place cannot rate it");
+  r = await call("POST", `/places/${pid}/rate`, dev(51), { stars: 9 }); ok(r.s === 400, "stars must be 1 to 5");
+  r = await call("POST", `/places/${pid}/rate`, dev(51), { stars: 4, comment: "Tasty" }); ok(r.s === 200, "someone else can rate");
+  r = await call("POST", `/places/${pid}/rate`, dev(51), { stars: 5 }); ok(r.s === 200, "rating again changes it, not adds");
+  r = await call("GET", `/places?stop=${ps.id}`, dev(51)); let pl = r.j.places[0];
+  ok(pl.name === "Mama Put Kitchen" && pl.ratings === 1 && pl.rating === null && pl.myStars === 5 && !("device" in pl), "one rating counts once and no average is shown yet");
+  await call("POST", `/places/${pid}/rate`, dev(52), { stars: 3 }); await call("POST", `/places/${pid}/rate`, dev(53), { stars: 4 });
+  r = await call("GET", `/places?stop=${ps.id}`); pl = r.j.places[0]; ok(pl.ratings === 3 && pl.rating === 4 && pl.myStars === null, "from three people the average is shown");
+  r = await call("GET", "/places"); ok(r.s === 400, "places need a stop");
+  await call("POST", "/report", dev(60), { target: "place", id: pid, reason: "spam" }); await call("POST", "/report", dev(61), { target: "place", id: pid }); 
+  r = await call("GET", `/places?stop=${ps.id}`); ok(r.j.places.length === 1, "two reports do not hide a place");
+  await call("POST", "/report", dev(62), { target: "place", id: pid });
+  r = await call("GET", `/places?stop=${ps.id}`); ok(r.j.places.length === 0, "three different people reporting hides it");
 
   srv.kill(); await pool.end();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED"); process.exit(fails ? 1 : 0);

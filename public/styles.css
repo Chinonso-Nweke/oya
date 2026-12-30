@@ -42,3 +42,8 @@ label.f{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-t
 .rec{border:2px solid var(--bad)}.pulse{animation:p 1.4s infinite;color:var(--bad);font-weight:700}@keyframes p{50%{opacity:.5}}
 .eta{font-size:13px;color:var(--muted)}
 a{color:var(--primary);font-weight:600}.btn,nav.tabs a{color:inherit}.btn.primary{color:var(--primary-text)}nav.tabs a.on{color:var(--primary)}
+.place{padding:8px 0;border-top:1px solid var(--line)}
+.place .stars{display:flex;gap:2px;margin:2px 0}
+.place .star{width:34px;height:34px;border-radius:50%;border:0;background:transparent;color:var(--muted);font-size:20px;cursor:pointer}
+.place .star.on{color:#f59e0b}
+.pf{margin-top:6px}

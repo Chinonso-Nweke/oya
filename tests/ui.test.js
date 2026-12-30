@@ -12,7 +12,7 @@ const call = async (path, body) => (await fetch(base + "/api" + path, { method: 
   const srv = spawn("node", ["src/server.js"], { env: { ...process.env, DATABASE_URL: DB, DEVICE_SALT: "t", ADMIN_TOKEN: "x".repeat(20), AUTH_LIMIT: "1000", MAIL_LIMIT: "1000", PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
   let serverLog = ""; srv.stdout.on("data", (d) => { serverLog += d; });
   for (let i = 0; i < 40; i++) { try { if ((await fetch(base + "/api/health")).ok) break; } catch {} await new Promise((r) => setTimeout(r, 250)); }
-  await pool.query("TRUNCATE oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets, oya_abuse, oya_notes, oya_trips RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE oya_places, oya_place_ratings, oya_reports, oya_legs, oya_stops, oya_users, oya_sessions, oya_resets, oya_abuse, oya_notes, oya_trips RESTART IDENTITY CASCADE");
   const A = (await call("/stops", { name: "Test Stop Alpha", lat: 6.50, lng: 3.35, landmark: "by the test pharmacy" })).stop;
   const B = (await call("/stops", { name: "Test Stop Bravo", lat: 6.55, lng: 3.36 })).stop;
   const C = (await call("/stops", { name: "Test Stop Charlie", lat: 6.45, lng: 3.45 })).stop;
@@ -85,6 +85,13 @@ const call = async (path, body) => (await fetch(base + "/api" + path, { method: 
   ok(/Test Stop/.test(await p.textContent("#favs")), "saved places are listed on the Me screen"); ok(/points/.test(await p.textContent("#me")), "points screen");
   await p.click("nav >> text=Map"); await p.waitForSelector("h1:has-text('Stops')"); ok(true, "map screen loads");
   ok(await p.evaluate(() => document.documentElement.scrollWidth <= 392), "no sideways scrolling");
+  // ---- places near a stop ----
+  await p.waitForSelector(".maplibregl-marker"); await p.locator(".maplibregl-marker").first().evaluate((el) => el.firstElementChild ? el.firstElementChild.click() : el.click());
+  await p.waitForSelector("#pl h4:has-text('Places near this stop')"); ok(true, "a stop shows its places section");
+  await p.click("#pl summary"); await p.fill("#pn", "Test Mama Put"); await p.selectOption("#pc", "food"); await p.fill("#pt", "Test rice and stew"); await p.click("#addplace button");
+  await p.waitForSelector("#pl .place:has-text('Test Mama Put')"); ok(/Test rice and stew/.test(await p.textContent("#pl")), "a new place is listed with its note");
+  ok(/You added this place/.test(await p.textContent("#pl")) && (await p.locator("#pl [data-rate]").count()) === 0, "the person who added it cannot rate it");
+  ok(await p.evaluate(() => document.documentElement.scrollWidth <= 392), "no sideways scrolling with places");
   // ---- accounts in the browser ----
   await p.click("nav >> text=Me"); await p.waitForSelector("text=Keep your points safe"); ok(true, "signed-out Me shows the sign-up card");
   await p.click("text=Create account"); await p.waitForSelector("#pw");

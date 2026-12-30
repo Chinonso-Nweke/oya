@@ -25,6 +25,7 @@ function needDevice(req, res, next) {
   if (!d) return res.status(400).json({ error: "Missing device id. Reload the app and try again." });
   req.device = d; next();
 }
+const TABLES = { stop: "oya_stops", leg: "oya_legs", place: "oya_places" };
 const slow = rateLimit({ windowMs: 60 * 60 * 1000, max: 60, message: "You are adding things very fast. Please try again in a while." });
 
 const stopOut = (s) => ({ id: s.id, name: s.name, kind: s.kind, area: s.area, landmark: s.landmark, lat: s.lat, lng: s.lng });
@@ -173,11 +174,51 @@ router.post("/legs/:id/note", needDevice, slow, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// ---- places near a stop: small businesses people add and rate. A place always belongs to a stop. ----
+const CATEGORIES = ["food", "pharmacy", "market", "shop", "salon", "repair", "money", "other"];
+async function placesFor(stopId, device) {
+  const { rows } = await pool.query(
+    `SELECT p.id, p.name, p.category, p.note, (p.device = $2) AS mine,
+            count(r.device)::int AS n, round(avg(r.stars)::numeric, 1)::float AS avg,
+            max(CASE WHEN r.device = $2 THEN r.stars END) AS my_stars
+       FROM oya_places p LEFT JOIN oya_place_ratings r ON r.place_id = p.id
+      WHERE p.stop_id = $1 AND NOT p.hidden GROUP BY p.id ORDER BY n DESC, p.created_at DESC LIMIT 40`, [stopId, device || ""]);
+  // Under 3 ratings an average is not meaningful, so only show it from 3 people.
+  return rows.map((p) => ({ id: p.id, name: p.name, category: p.category, note: p.note, mine: p.mine, ratings: p.n, rating: p.n >= 3 ? p.avg : null, myStars: p.my_stars || null }));
+}
+router.get("/places", wrap(async (req, res) => {
+  const stop = Number(req.query.stop) || 0;
+  if (!stop) throw bad("Choose a stop first.");
+  res.json({ places: await placesFor(stop, deviceHash(req)) });
+}));
+router.post("/places", needDevice, slow, wrap(async (req, res) => {
+  const stop = Number(req.body.stop) || 0, name = titleCase(clean(req.body.name, 60));
+  const category = CATEGORIES.includes(req.body.category) ? req.body.category : "other";
+  if (name.length < 3) throw bad("Give the place a name of at least 3 letters.");
+  const { rows: st } = await pool.query("SELECT id FROM oya_stops WHERE id=$1 AND NOT hidden", [stop]);
+  if (!st.length) return res.status(404).json({ error: "That stop was not found." });
+  const { rows: same } = await pool.query("SELECT id FROM oya_places WHERE stop_id=$1 AND lower(name)=lower($2)", [stop, name]);
+  if (same.length) return res.json({ id: same[0].id, existing: true });
+  const { rows } = await pool.query("INSERT INTO oya_places (stop_id, name, category, note, device) VALUES ($1,$2,$3,$4,$5) RETURNING id", [stop, name, category, clean(req.body.note, 100), req.device]);
+  res.status(201).json({ id: rows[0].id });
+}));
+router.post("/places/:id/rate", needDevice, slow, wrap(async (req, res) => {
+  const id = Number(req.params.id) || 0, stars = Math.round(Number(req.body.stars));
+  if (!(stars >= 1 && stars <= 5)) throw bad("Choose 1 to 5 stars.");
+  const { rows } = await pool.query("SELECT device FROM oya_places WHERE id=$1 AND NOT hidden", [id]);
+  if (!rows.length) return res.status(404).json({ error: "That place was not found." });
+  if (rows[0].device === req.device) throw bad("You added this place, so someone else needs to rate it.");
+  await pool.query(
+    `INSERT INTO oya_place_ratings (place_id, device, stars, comment) VALUES ($1,$2,$3,$4)
+     ON CONFLICT (place_id, device) DO UPDATE SET stars = EXCLUDED.stars, comment = EXCLUDED.comment`, [id, req.device, stars, clean(req.body.comment, 140)]);
+  res.json({ ok: true });
+}));
+
 // ---- report something wrong (a fake stop, a spam ride). Three different people hide it until an admin looks. ----
 router.post("/report", needDevice, slow, wrap(async (req, res) => {
-  const target = req.body.target === "stop" ? "stop" : req.body.target === "leg" ? "leg" : null, id = Number(req.body.id) || 0;
+  const target = ["stop", "leg", "place"].includes(req.body.target) ? req.body.target : null, id = Number(req.body.id) || 0;
   if (!target || !id) throw bad("Nothing to report.");
-  const table = target === "stop" ? "oya_stops" : "oya_legs";
+  const table = TABLES[target];
   const { rows } = await pool.query(`SELECT id FROM ${table} WHERE id=$1`, [id]);
   if (!rows.length) return res.status(404).json({ error: "Not found." });
   const { rows: dup } = await pool.query("SELECT 1 FROM oya_abuse WHERE target=$1 AND target_id=$2 AND device=$3 AND NOT resolved", [target, id, req.device]);
@@ -194,14 +235,15 @@ router.get("/admin/reports", needAdmin, wrap(async (req, res) => {
   const out = [];
   for (const r of rows) {
     if (r.target === "stop") { const { rows: s } = await pool.query("SELECT * FROM oya_stops WHERE id=$1", [r.target_id]); if (s[0]) out.push({ ...r, title: s[0].name, detail: [s[0].area, s[0].landmark].filter(Boolean).join(" · "), hidden: s[0].hidden }); }
+    else if (r.target === "place") { const { rows: p } = await pool.query("SELECT p.*, s.name sn FROM oya_places p JOIN oya_stops s ON s.id=p.stop_id WHERE p.id=$1", [r.target_id]); if (p[0]) out.push({ ...r, title: p[0].name, detail: `${p[0].category} near ${p[0].sn}${p[0].note ? " · " + p[0].note : ""}`, hidden: p[0].hidden }); }
     else { const { rows: l } = await pool.query("SELECT l.*, a.name an, b.name bn FROM oya_legs l JOIN oya_stops a ON a.id=l.from_stop JOIN oya_stops b ON b.id=l.to_stop WHERE l.id=$1", [r.target_id]); if (l[0]) out.push({ ...r, title: `${l[0].mode} ${l[0].an} to ${l[0].bn}`, detail: l[0].vehicle, hidden: l[0].hidden }); }
   }
   res.json({ reports: out.map((r) => ({ ...r, reasons: (r.reasons || []).filter(Boolean) })) });
 }));
 router.post("/admin/reports/resolve", needAdmin, wrap(async (req, res) => {
-  const target = req.body.target === "stop" ? "stop" : "leg", id = Number(req.body.id) || 0, action = req.body.action;
+  const target = ["stop", "place"].includes(req.body.target) ? req.body.target : "leg", id = Number(req.body.id) || 0, action = req.body.action;
   if (!["hide", "restore", "dismiss"].includes(action)) throw bad("Unknown action.");
-  const table = target === "stop" ? "oya_stops" : "oya_legs";
+  const table = TABLES[target];
   if (action === "hide") await pool.query(`UPDATE ${table} SET hidden=true WHERE id=$1`, [id]);
   else await pool.query(`UPDATE ${table} SET hidden=false WHERE id=$1`, [id]);
   await pool.query("UPDATE oya_abuse SET resolved=true WHERE target=$1 AND target_id=$2", [target, id]);

@@ -309,13 +309,39 @@
   }
 
   // ---- MAP OF STOPS ----
+  // ---- places near a stop: small businesses people add and rate ----
+  const CATS = { food: ["Food", "🍲"], pharmacy: ["Pharmacy", "💊"], market: ["Market", "🛒"], shop: ["Shop", "🏪"], salon: ["Salon or barber", "💈"], repair: ["Repair", "🔧"], money: ["Bank, ATM or POS", "🏧"], other: ["Other", "📍"] };
+  const starRow = (p) => [1, 2, 3, 4, 5].map((n) => `<button type="button" class="star ${p.myStars >= n ? "on" : ""}" data-rate="${p.id}" data-stars="${n}" aria-label="${n} star${n > 1 ? "s" : ""}">${p.myStars >= n ? "★" : "☆"}</button>`).join("");
+  const placeHtml = (p) => `<div class="place" data-pid="${p.id}"><div><span aria-hidden="true">${(CATS[p.category] || CATS.other)[1]}</span> <b>${esc(p.name)}</b> <span class="small muted">${esc((CATS[p.category] || CATS.other)[0])}</span></div>${p.note ? `<div class="small muted">${esc(p.note)}</div>` : ""}<div class="small">${p.rating != null ? `<b>★ ${p.rating.toFixed(1)}</b> from ${p.ratings} people` : p.ratings ? `${p.ratings} rating${p.ratings > 1 ? "s" : ""} so far. An average shows from 3 people.` : "New. No ratings yet."}</div>${p.mine ? `<div class="small muted">You added this place.</div>` : `<div class="stars" role="group" aria-label="Rate ${esc(p.name)}">${starRow(p)}</div>`} <a href="#" class="small" data-reportplace="${p.id}">🚩 Report</a></div>`;
+  async function loadPlaces(stopId) {
+    const host = $("#pl"); if (!host) return;
+    host.innerHTML = `<div class="small muted">Loading places…</div>`;
+    try {
+      const { places } = await api("/places?stop=" + stopId);
+      if (!host.isConnected || Number(host.dataset.stop) !== stopId) return;
+      host.innerHTML = `<h4 style="margin:10px 0 4px">Places near this stop</h4>${places.length ? places.map(placeHtml).join("") : `<p class="small muted" style="margin:0">Nobody has added a place here yet.</p>`}
+        <details style="margin-top:8px"><summary class="small"><b>+ Add a place near this stop</b></summary><form id="addplace" class="pf" novalidate><label class="f" for="pn">Name of the place</label><input id="pn" maxlength="60" placeholder="e.g. Mama Ngozi Kitchen"><label class="f" for="pc">What is it?</label><select id="pc">${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v[1]} ${v[0]}</option>`).join("")}</select><label class="f" for="pt">A short note (optional)</label><input id="pt" maxlength="100" placeholder="e.g. Opposite the bus stop, opens early"><button class="btn small primary" type="submit" style="margin-top:8px">Add place</button></form></details>`;
+    } catch (e) { if (host.isConnected) host.innerHTML = `<div class="small muted">${esc(e.message)}</div>`; }
+  }
+  async function infoClick(e) {
+    const rs = e.target.closest("[data-reportstop]"), rp = e.target.closest("[data-reportplace]"), rt = e.target.closest("[data-rate]");
+    if (rs || rp) { e.preventDefault(); try { await api("/report", { method: "POST", body: { target: rs ? "stop" : "place", id: Number((rs || rp).dataset[rs ? "reportstop" : "reportplace"]) } }); toast("Reported. Thank you."); } catch (er) { toast(er.message); } return; }
+    if (rt) { const host = $("#pl"); try { await api(`/places/${rt.dataset.rate}/rate`, { method: "POST", body: { stars: Number(rt.dataset.stars) } }); toast("Thanks for rating."); loadPlaces(Number(host.dataset.stop)); } catch (er) { toast(er.message); } }
+  }
+  async function infoSubmit(e) {
+    if (e.target.id !== "addplace") return; e.preventDefault();
+    const host = $("#pl"), stop = Number(host.dataset.stop), name = $("#pn").value.trim();
+    if (name.length < 3) return toast("Give the place a name of at least 3 letters.");
+    try { const r = await api("/places", { method: "POST", body: { stop, name, category: $("#pc").value, note: $("#pt").value } }); toast(r.existing ? "That place is already listed." : "Place added. Thank you!"); loadPlaces(stop); } catch (er) { toast(er.message); }
+  }
   async function viewMap() {
     shell("map", `<h1>Stops</h1><p class="muted" style="margin-top:0">Every stop added so far. Tap one to see the rides that leave from it.</p><div class="map" id="m"></div><div id="info"></div>`);
     try {
       const [m, { stops }, { legs }] = await Promise.all([makeMap($("#m")), api("/stops"), api("/legs")]);
       const byId = new Map(stops.map((s) => [s.id, s]));
-      m.on("load", () => stops.forEach((s) => { const el = document.createElement("div"); el.textContent = "📍"; el.style.cssText = "font-size:24px;cursor:pointer"; el.onclick = () => { const out = legs.filter((l) => l.from === s.id); $("#info").innerHTML = `<div class="card"><h3>${esc(s.name)}</h3><div class="small muted">${esc([s.area, s.landmark].filter(Boolean).join(" · "))}</div><p style="margin:6px 0"><a href="#" data-reportstop="${s.id}" class="small">🚩 Report this stop</a></p>${out.length ? out.map((l) => `<p>${(MODES[l.mode] || ["", ""])[1]} to <b>${esc((byId.get(l.to) || {}).name)}</b>${l.vehicle ? ` (${esc(l.vehicle)})` : ""}: ${l.fare != null ? naira(l.fare) : "fare not reported"}, ${l.minutes} min ${trustBadge(l)}</p>`).join("") : `<p class="muted">No rides added from here yet.</p>`}</div>`; }; new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([s.lng, s.lat]).addTo(m); }));
-      $("#info").onclick = async (e) => { const r = e.target.closest("[data-reportstop]"); if (!r) return; e.preventDefault(); try { await api("/report", { method: "POST", body: { target: "stop", id: Number(r.dataset.reportstop) } }); toast("Reported. Thank you."); } catch (er) { toast(er.message); } };
+      m.on("load", () => stops.forEach((s) => { const el = document.createElement("div"); el.textContent = "📍"; el.style.cssText = "font-size:24px;cursor:pointer"; el.onclick = () => { const out = legs.filter((l) => l.from === s.id); $("#info").innerHTML = `<div class="card"><h3>${esc(s.name)}</h3><div class="small muted">${esc([s.area, s.landmark].filter(Boolean).join(" · "))}</div><p style="margin:6px 0"><a href="#" data-reportstop="${s.id}" class="small">🚩 Report this stop</a></p><div id="pl" data-stop="${s.id}"></div>${out.length ? out.map((l) => `<p>${(MODES[l.mode] || ["", ""])[1]} to <b>${esc((byId.get(l.to) || {}).name)}</b>${l.vehicle ? ` (${esc(l.vehicle)})` : ""}: ${l.fare != null ? naira(l.fare) : "fare not reported"}, ${l.minutes} min ${trustBadge(l)}</p>`).join("") : `<p class="muted">No rides added from here yet.</p>`}</div>`; loadPlaces(s.id); }; new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([s.lng, s.lat]).addTo(m); }));
+      $("#info").onclick = infoClick;
+      $("#info").onsubmit = infoSubmit;
       if (!stops.length) $("#info").innerHTML = `<div class="empty">No stops yet. Add a ride and its stops will show up here.</div>`;
     } catch (e) { const el = $("#m"); if (el) el.outerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
   }
@@ -346,7 +372,7 @@
     const load = async () => {
       try {
         const { reports } = await api("/admin/reports");
-        $("#rep").innerHTML = reports.length ? reports.map((r) => `<div class="card"><h3>${r.target === "stop" ? "📍" : "🚌"} ${esc(r.title)}</h3><div class="small muted">${esc(r.detail || "")}</div><div class="small">${r.people} ${r.people > 1 ? "people" : "person"} reported it${r.reasons.length ? ": " + esc(r.reasons.join("; ")) : ""}. ${r.hidden ? "<b>Currently hidden.</b>" : "Currently visible."}</div><div class="row"><button class="btn small" data-a="hide" data-t="${r.target}" data-id="${r.target_id}">Hide it</button><button class="btn small" data-a="restore" data-t="${r.target}" data-id="${r.target_id}">Show it again</button></div></div>`).join("") : `<div class="empty">Nothing reported. 🎉</div>`;
+        $("#rep").innerHTML = reports.length ? reports.map((r) => `<div class="card"><h3>${r.target === "stop" ? "📍" : r.target === "place" ? "🏪" : "🚌"} ${esc(r.title)}</h3><div class="small muted">${esc(r.detail || "")}</div><div class="small">${r.people} ${r.people > 1 ? "people" : "person"} reported it${r.reasons.length ? ": " + esc(r.reasons.join("; ")) : ""}. ${r.hidden ? "<b>Currently hidden.</b>" : "Currently visible."}</div><div class="row"><button class="btn small" data-a="hide" data-t="${r.target}" data-id="${r.target_id}">Hide it</button><button class="btn small" data-a="restore" data-t="${r.target}" data-id="${r.target_id}">Show it again</button></div></div>`).join("") : `<div class="empty">Nothing reported. 🎉</div>`;
       } catch (e) { $("#rep").innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
     };
     $("#rep").onclick = async (e) => { const b = e.target.closest("[data-a]"); if (!b) return; try { await api("/admin/reports/resolve", { method: "POST", body: { target: b.dataset.t, id: Number(b.dataset.id), action: b.dataset.a } }); toast(b.dataset.a === "hide" ? "Hidden" : "Visible again"); load(); } catch (er) { toast(er.message); } };
